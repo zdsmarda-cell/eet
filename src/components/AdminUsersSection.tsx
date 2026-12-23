@@ -135,11 +135,16 @@ interface RegisterEditorState {
   idProvoz: string;
   idPokl: string;
   bankParts: CzechBankAccountParts;
-  existingCertName: string | null;
-  certFileName: string | null;
-  certBase64: string | null;
-  certPassphrase: string;
-  removeCertificate: boolean;
+  existingPlaygroundCertName: string | null;
+  playgroundCertFileName: string | null;
+  playgroundCertBase64: string | null;
+  playgroundCertPassphrase: string;
+  removePlaygroundCertificate: boolean;
+  existingProductionCertName: string | null;
+  productionCertFileName: string | null;
+  productionCertBase64: string | null;
+  productionCertPassphrase: string;
+  removeProductionCertificate: boolean;
 }
 
 type CreateField = 'email' | 'password' | 'stallName' | 'ico';
@@ -161,7 +166,8 @@ type RegField =
   | 'accountNumber'
   | 'bankCode'
   | 'swift'
-  | 'certificate';
+  | 'playgroundCertificate'
+  | 'productionCertificate';
 
 export function AdminUsersSection({
   currentCustomer,
@@ -444,29 +450,43 @@ export function AdminUsersSection({
 
   // ---- Admin Register & EET Certificate Management for Selected User ----
 
-  const handleCertFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleCertFileChange = async (
+    env: EetEnvironment,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const file = e.target.files?.[0];
     if (!file || !regEditor) return;
-    clearRegErr('certificate');
+    const errField: RegField =
+      env === 'playground' ? 'playgroundCertificate' : 'productionCertificate';
+    clearRegErr(errField);
     if (file.size > 1_000_000) {
       setRegErrors((prev) => ({
         ...prev,
-        certificate: 'Soubor certifikátu nesmí přesáhnout 1 MB.',
+        [errField]: 'Soubor certifikátu nesmí přesáhnout 1 MB.',
       }));
       return;
     }
     try {
       const base64 = await readFileAsBase64(file);
-      setRegEditor({
-        ...regEditor,
-        certFileName: file.name,
-        certBase64: base64,
-        removeCertificate: false,
-      });
+      if (env === 'playground') {
+        setRegEditor({
+          ...regEditor,
+          playgroundCertFileName: file.name,
+          playgroundCertBase64: base64,
+          removePlaygroundCertificate: false,
+        });
+      } else {
+        setRegEditor({
+          ...regEditor,
+          productionCertFileName: file.name,
+          productionCertBase64: base64,
+          removeProductionCertificate: false,
+        });
+      }
     } catch (err) {
       setRegErrors((prev) => ({
         ...prev,
-        certificate: localizeErrorMessage(err, 'Nepodařilo se přečíst soubor certifikátu.'),
+        [errField]: localizeErrorMessage(err, 'Nepodařilo se přečíst soubor certifikátu.'),
       }));
     }
   };
@@ -502,9 +522,12 @@ export function AdminUsersSection({
           idPokl: regEditor.idPokl.trim(),
           bankAccount: formattedAccount,
           bankSwift: formattedSwift,
-          certificateFileName: regEditor.certFileName,
-          certificateBase64: regEditor.certBase64,
-          certificatePassphrase: regEditor.certPassphrase,
+          playgroundCertificateFileName: regEditor.playgroundCertFileName,
+          playgroundCertificateBase64: regEditor.playgroundCertBase64,
+          playgroundCertificatePassphrase: regEditor.playgroundCertPassphrase,
+          productionCertificateFileName: regEditor.productionCertFileName,
+          productionCertificateBase64: regEditor.productionCertBase64,
+          productionCertificatePassphrase: regEditor.productionCertPassphrase,
         });
         onToast(`Pokladna „${regEditor.name.trim()}“ přidána uživateli.`);
       } else if (regEditor.id) {
@@ -514,10 +537,14 @@ export function AdminUsersSection({
           idPokl: regEditor.idPokl.trim(),
           bankAccount: formattedAccount,
           bankSwift: formattedSwift,
-          certificateFileName: regEditor.certFileName ?? undefined,
-          certificateBase64: regEditor.certBase64 ?? undefined,
-          certificatePassphrase: regEditor.certPassphrase,
-          removeCertificate: regEditor.removeCertificate,
+          playgroundCertificateFileName: regEditor.playgroundCertFileName ?? undefined,
+          playgroundCertificateBase64: regEditor.playgroundCertBase64 ?? undefined,
+          playgroundCertificatePassphrase: regEditor.playgroundCertPassphrase,
+          removePlaygroundCertificate: regEditor.removePlaygroundCertificate,
+          productionCertificateFileName: regEditor.productionCertFileName ?? undefined,
+          productionCertificateBase64: regEditor.productionCertBase64 ?? undefined,
+          productionCertificatePassphrase: regEditor.productionCertPassphrase,
+          removeProductionCertificate: regEditor.removeProductionCertificate,
         });
         onToast(`Pokladna „${regEditor.name.trim()}“ aktualizována.`);
       }
@@ -534,6 +561,10 @@ export function AdminUsersSection({
         setRegErrors({ swift: msg });
       } else if (lower.includes('účt') || lower.includes('iban')) {
         setRegErrors({ accountNumber: msg });
+      } else if (lower.includes('testovací certifikát')) {
+        setRegErrors({ playgroundCertificate: msg });
+      } else if (lower.includes('ostrý certifikát')) {
+        setRegErrors({ productionCertificate: msg });
       } else {
         onToast(msg);
       }
@@ -1632,11 +1663,16 @@ export function AdminUsersSection({
                         idProvoz: '11',
                         idPokl: `POKL-0${userRegisters.length + 1}`,
                         bankParts: { prefix: '', accountNumber: '', bankCode: '', swift: '' },
-                        existingCertName: null,
-                        certFileName: null,
-                        certBase64: null,
-                        certPassphrase: '',
-                        removeCertificate: false,
+                        existingPlaygroundCertName: null,
+                        playgroundCertFileName: null,
+                        playgroundCertBase64: null,
+                        playgroundCertPassphrase: '',
+                        removePlaygroundCertificate: false,
+                        existingProductionCertName: null,
+                        productionCertFileName: null,
+                        productionCertBase64: null,
+                        productionCertPassphrase: '',
+                        removeProductionCertificate: false,
                       });
                     }}
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 text-xs font-semibold text-white hover:bg-teal-800"
@@ -1773,76 +1809,167 @@ export function AdminUsersSection({
                       compact
                     />
 
-                    {/* EET Certificate Upload */}
-                    <div
-                      className={`space-y-2 rounded-xl border bg-white p-3 ${
-                        regErrors.certificate ? 'border-rose-500' : 'border-slate-200'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold text-slate-800">EET certifikát pokladny</span>
-                        {!regEditor.removeCertificate &&
-                          (regEditor.certFileName || regEditor.existingCertName) && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setRegEditor({
-                                  ...regEditor,
-                                  certFileName: null,
-                                  certBase64: null,
-                                  existingCertName: null,
-                                  removeCertificate: true,
-                                })
-                              }
-                              className="text-xs font-semibold text-rose-700 hover:underline"
-                            >
-                              Odebrat certifikát
-                            </button>
-                          )}
+                    {/* Dual EET Certificate Upload: Playground & Production */}
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {/* Testovací (Playground) */}
+                      <div
+                        className={`space-y-2 rounded-xl border bg-white p-3 ${
+                          regErrors.playgroundCertificate ? 'border-rose-500' : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-slate-800">
+                            Testovací certifikát (Playground)
+                          </span>
+                          {!regEditor.removePlaygroundCertificate &&
+                            (regEditor.playgroundCertFileName ||
+                              regEditor.existingPlaygroundCertName) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRegEditor({
+                                    ...regEditor,
+                                    playgroundCertFileName: null,
+                                    playgroundCertBase64: null,
+                                    existingPlaygroundCertName: null,
+                                    removePlaygroundCertificate: true,
+                                  })
+                                }
+                                className="text-xs font-semibold text-rose-700 hover:underline"
+                              >
+                                Odebrat
+                              </button>
+                            )}
+                        </div>
+
+                        {!regEditor.removePlaygroundCertificate &&
+                        (regEditor.playgroundCertFileName ||
+                          regEditor.existingPlaygroundCertName) ? (
+                          <div className="flex items-center gap-1.5 text-xs font-medium text-teal-800">
+                            <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">
+                              {regEditor.playgroundCertFileName ??
+                                regEditor.existingPlaygroundCertName}
+                            </span>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-slate-500">
+                            Nenahrán (balíček CAEET_Playground z eet.gov.cz).
+                          </p>
+                        )}
+
+                        <label className="flex min-h-[38px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                          <Upload className="h-3.5 w-3.5 text-amber-600" />
+                          <span>Nahrát testovací (.p12 / .pem)</span>
+                          <input
+                            type="file"
+                            accept=".p12,.pfx,.pem,.crt,.cer"
+                            onChange={(e) => handleCertFileChange('playground', e)}
+                            className="sr-only"
+                          />
+                        </label>
+
+                        {regErrors.playgroundCertificate && (
+                          <p role="alert" className="text-xs font-medium text-rose-700">
+                            {regErrors.playgroundCertificate}
+                          </p>
+                        )}
+
+                        {regEditor.playgroundCertBase64 && (
+                          <input
+                            type="password"
+                            value={regEditor.playgroundCertPassphrase}
+                            onChange={(e) =>
+                              setRegEditor({
+                                ...regEditor,
+                                playgroundCertPassphrase: e.target.value,
+                              })
+                            }
+                            placeholder="Heslo k testovacímu certifikátu (např. eet)"
+                            className="min-h-[38px] w-full rounded-lg border border-slate-300 px-3 text-xs focus:border-teal-700 focus:outline-none"
+                          />
+                        )}
                       </div>
 
-                      {!regEditor.removeCertificate &&
-                      (regEditor.certFileName || regEditor.existingCertName) ? (
-                        <div className="flex items-center gap-1.5 text-xs font-medium text-teal-800">
-                          <KeyRound className="h-3.5 w-3.5 shrink-0" />
-                          <span className="truncate">
-                            {regEditor.certFileName ?? regEditor.existingCertName}
+                      {/* Ostrý (Produkce) */}
+                      <div
+                        className={`space-y-2 rounded-xl border bg-white p-3 ${
+                          regErrors.productionCertificate ? 'border-rose-500' : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-slate-800">
+                            Ostrý certifikát (Produkce)
                           </span>
+                          {!regEditor.removeProductionCertificate &&
+                            (regEditor.productionCertFileName ||
+                              regEditor.existingProductionCertName) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRegEditor({
+                                    ...regEditor,
+                                    productionCertFileName: null,
+                                    productionCertBase64: null,
+                                    existingProductionCertName: null,
+                                    removeProductionCertificate: true,
+                                  })
+                                }
+                                className="text-xs font-semibold text-rose-700 hover:underline"
+                              >
+                                Odebrat
+                              </button>
+                            )}
                         </div>
-                      ) : (
-                        <p className="text-[11px] text-slate-500">
-                          Žádný certifikát není vybrán (šifruje se AES-256-GCM na serveru).
-                        </p>
-                      )}
 
-                      <label className="flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100">
-                        <Upload className="h-3.5 w-3.5 text-teal-700" />
-                        <span>Nahrát soubor certifikátu (.p12 / .pfx / .pem)</span>
-                        <input
-                          type="file"
-                          accept=".p12,.pfx,.pem,.crt,.cer"
-                          onChange={handleCertFileChange}
-                          className="sr-only"
-                        />
-                      </label>
+                        {!regEditor.removeProductionCertificate &&
+                        (regEditor.productionCertFileName ||
+                          regEditor.existingProductionCertName) ? (
+                          <div className="flex items-center gap-1.5 text-xs font-medium text-teal-800">
+                            <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">
+                              {regEditor.productionCertFileName ??
+                                regEditor.existingProductionCertName}
+                            </span>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-slate-500">
+                            Nenahrán (z portálu MOJE daně / DIS+).
+                          </p>
+                        )}
 
-                      {regErrors.certificate && (
-                        <p role="alert" className="text-xs font-medium text-rose-700">
-                          {regErrors.certificate}
-                        </p>
-                      )}
+                        <label className="flex min-h-[38px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                          <Upload className="h-3.5 w-3.5 text-teal-700" />
+                          <span>Nahrát ostrý (.p12 / .pem)</span>
+                          <input
+                            type="file"
+                            accept=".p12,.pfx,.pem,.crt,.cer"
+                            onChange={(e) => handleCertFileChange('production', e)}
+                            className="sr-only"
+                          />
+                        </label>
 
-                      {regEditor.certBase64 && (
-                        <input
-                          type="password"
-                          value={regEditor.certPassphrase}
-                          onChange={(e) =>
-                            setRegEditor({ ...regEditor, certPassphrase: e.target.value })
-                          }
-                          placeholder="Heslo k .p12 certifikátu (volitelné)"
-                          className="min-h-[40px] w-full rounded-lg border border-slate-300 px-3 text-xs focus:border-teal-700 focus:outline-none"
-                        />
-                      )}
+                        {regErrors.productionCertificate && (
+                          <p role="alert" className="text-xs font-medium text-rose-700">
+                            {regErrors.productionCertificate}
+                          </p>
+                        )}
+
+                        {regEditor.productionCertBase64 && (
+                          <input
+                            type="password"
+                            value={regEditor.productionCertPassphrase}
+                            onChange={(e) =>
+                              setRegEditor({
+                                ...regEditor,
+                                productionCertPassphrase: e.target.value,
+                              })
+                            }
+                            placeholder="Heslo k ostrému certifikátu (volitelné)"
+                            className="min-h-[38px] w-full rounded-lg border border-slate-300 px-3 text-xs focus:border-teal-700 focus:outline-none"
+                          />
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex justify-end gap-2">
@@ -1912,23 +2039,76 @@ export function AdminUsersSection({
                             )}
                           </div>
 
-                          <div className="rounded-lg bg-[#f4f5f7] p-2.5 text-[11px]">
-                            {reg.hasCertificate ? (
-                              <div className="space-y-0.5">
-                                <div className="flex items-center gap-1.5 font-semibold text-teal-800">
-                                  <KeyRound className="h-3.5 w-3.5 shrink-0" />
-                                  <span className="truncate">{reg.certificateFileName}</span>
-                                </div>
-                                <div className="text-slate-500">
-                                  Nahráno {formatDateTimeCs(reg.certificateUploadedAt ?? undefined)}
-                                </div>
+                          <div className="space-y-1.5">
+                            <div
+                              className={`rounded-lg p-2 text-[11px] ${
+                                editForm.eetEnvironment === 'playground'
+                                  ? 'border border-amber-200 bg-amber-50/50'
+                                  : 'bg-[#f4f5f7]'
+                              }`}
+                            >
+                              <div className="mb-0.5 flex items-center justify-between text-[10px] font-bold uppercase text-slate-500">
+                                <span>Testovací (Playground)</span>
+                                {editForm.eetEnvironment === 'playground' && (
+                                  <span className="text-amber-800">Aktivní</span>
+                                )}
                               </div>
-                            ) : (
-                              <div className="flex items-center gap-1.5 text-amber-800">
-                                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                                <span>Bez EET certifikátu</span>
+                              {reg.hasPlaygroundCertificate ? (
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-1.5 font-semibold text-teal-800">
+                                    <KeyRound className="h-3 w-3 shrink-0" />
+                                    <span className="truncate">
+                                      {reg.playgroundCertificateFileName}
+                                    </span>
+                                  </div>
+                                  <span className="shrink-0 text-[10px] text-slate-500">
+                                    {formatDateTimeCs(
+                                      reg.playgroundCertificateUploadedAt ?? undefined
+                                    )}
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5 text-amber-800">
+                                  <ShieldAlert className="h-3 w-3 shrink-0" />
+                                  <span>Nenahrán</span>
+                                </div>
+                              )}
+                            </div>
+
+                            <div
+                              className={`rounded-lg p-2 text-[11px] ${
+                                editForm.eetEnvironment === 'production'
+                                  ? 'border border-teal-200 bg-teal-50/50'
+                                  : 'bg-[#f4f5f7]'
+                              }`}
+                            >
+                              <div className="mb-0.5 flex items-center justify-between text-[10px] font-bold uppercase text-slate-500">
+                                <span>Ostrý (Produkce)</span>
+                                {editForm.eetEnvironment === 'production' && (
+                                  <span className="text-teal-800">Aktivní</span>
+                                )}
                               </div>
-                            )}
+                              {reg.hasProductionCertificate ? (
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-1.5 font-semibold text-teal-800">
+                                    <KeyRound className="h-3 w-3 shrink-0" />
+                                    <span className="truncate">
+                                      {reg.productionCertificateFileName}
+                                    </span>
+                                  </div>
+                                  <span className="shrink-0 text-[10px] text-slate-500">
+                                    {formatDateTimeCs(
+                                      reg.productionCertificateUploadedAt ?? undefined
+                                    )}
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5 text-amber-800">
+                                  <ShieldAlert className="h-3 w-3 shrink-0" />
+                                  <span>Nenahrán</span>
+                                </div>
+                              )}
+                            </div>
                           </div>
                         </div>
 
@@ -1944,17 +2124,22 @@ export function AdminUsersSection({
                                 idProvoz: reg.idProvoz,
                                 idPokl: reg.idPokl,
                                 bankParts: parseCzechBankAccountParts(reg.bankAccount, reg.bankSwift),
-                                existingCertName: reg.certificateFileName,
-                                certFileName: null,
-                                certBase64: null,
-                                certPassphrase: '',
-                                removeCertificate: false,
+                                existingPlaygroundCertName: reg.playgroundCertificateFileName,
+                                playgroundCertFileName: null,
+                                playgroundCertBase64: null,
+                                playgroundCertPassphrase: '',
+                                removePlaygroundCertificate: false,
+                                existingProductionCertName: reg.productionCertificateFileName,
+                                productionCertFileName: null,
+                                productionCertBase64: null,
+                                productionCertPassphrase: '',
+                                removeProductionCertificate: false,
                               });
                             }}
                             className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                           >
                             <Pencil className="h-3 w-3" />
-                            <span>Upravit / Certifikát</span>
+                            <span>Upravit / Certifikáty</span>
                           </button>
                           {userRegisters.length > 1 && (
                             <button

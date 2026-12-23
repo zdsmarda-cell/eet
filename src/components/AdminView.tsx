@@ -119,7 +119,8 @@ type RegisterField =
   | 'accountNumber'
   | 'bankCode'
   | 'swift'
-  | 'certificate';
+  | 'playgroundCertificate'
+  | 'productionCertificate';
 
 interface DayReceiptsState {
   items: ReceiptListItem[];
@@ -216,11 +217,16 @@ export function AdminView({
     idProvoz: string;
     idPokl: string;
     bankParts: CzechBankAccountParts;
-    existingCertName: string | null;
-    certFileName: string | null;
-    certBase64: string | null;
-    certPassphrase: string;
-    removeCertificate: boolean;
+    existingPlaygroundCertName: string | null;
+    playgroundCertFileName: string | null;
+    playgroundCertBase64: string | null;
+    playgroundCertPassphrase: string;
+    removePlaygroundCertificate: boolean;
+    existingProductionCertName: string | null;
+    productionCertFileName: string | null;
+    productionCertBase64: string | null;
+    productionCertPassphrase: string;
+    removeProductionCertificate: boolean;
   } | null>(null);
   const [savingReg, setSavingReg] = useState(false);
   const [regErrors, setRegErrors] = useState<FieldErrors<RegisterField>>({});
@@ -514,29 +520,43 @@ export function AdminView({
 
   // ---- Register Handlers ----
 
-  const handleCertFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleCertFileChange = async (
+    env: EetEnvironment,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const file = e.target.files?.[0];
     if (!file || !regModal) return;
-    clearRegErr('certificate');
+    const errField: RegisterField =
+      env === 'playground' ? 'playgroundCertificate' : 'productionCertificate';
+    clearRegErr(errField);
     if (file.size > 1_000_000) {
       setRegErrors((prev) => ({
         ...prev,
-        certificate: 'Soubor certifikátu nesmí přesáhnout 1 MB.',
+        [errField]: 'Soubor certifikátu nesmí přesáhnout 1 MB.',
       }));
       return;
     }
     try {
       const base64 = await readFileAsBase64(file);
-      setRegModal({
-        ...regModal,
-        certFileName: file.name,
-        certBase64: base64,
-        removeCertificate: false,
-      });
+      if (env === 'playground') {
+        setRegModal({
+          ...regModal,
+          playgroundCertFileName: file.name,
+          playgroundCertBase64: base64,
+          removePlaygroundCertificate: false,
+        });
+      } else {
+        setRegModal({
+          ...regModal,
+          productionCertFileName: file.name,
+          productionCertBase64: base64,
+          removeProductionCertificate: false,
+        });
+      }
     } catch (err) {
       setRegErrors((prev) => ({
         ...prev,
-        certificate: localizeErrorMessage(err, 'Nepodařilo se přečíst soubor certifikátu.'),
+        [errField]: localizeErrorMessage(err, 'Nepodařilo se přečíst soubor certifikátu.'),
       }));
     }
   };
@@ -572,9 +592,12 @@ export function AdminView({
           idPokl: regModal.idPokl.trim(),
           bankAccount: formattedAccount,
           bankSwift: formattedSwift,
-          certificateFileName: regModal.certFileName,
-          certificateBase64: regModal.certBase64,
-          certificatePassphrase: regModal.certPassphrase,
+          playgroundCertificateFileName: regModal.playgroundCertFileName,
+          playgroundCertificateBase64: regModal.playgroundCertBase64,
+          playgroundCertificatePassphrase: regModal.playgroundCertPassphrase,
+          productionCertificateFileName: regModal.productionCertFileName,
+          productionCertificateBase64: regModal.productionCertBase64,
+          productionCertificatePassphrase: regModal.productionCertPassphrase,
         });
         onToast(`Pokladna „${regModal.name.trim()}“ přidána.`);
       } else if (regModal.id) {
@@ -584,10 +607,14 @@ export function AdminView({
           idPokl: regModal.idPokl.trim(),
           bankAccount: formattedAccount,
           bankSwift: formattedSwift,
-          certificateFileName: regModal.certFileName ?? undefined,
-          certificateBase64: regModal.certBase64 ?? undefined,
-          certificatePassphrase: regModal.certPassphrase,
-          removeCertificate: regModal.removeCertificate,
+          playgroundCertificateFileName: regModal.playgroundCertFileName ?? undefined,
+          playgroundCertificateBase64: regModal.playgroundCertBase64 ?? undefined,
+          playgroundCertificatePassphrase: regModal.playgroundCertPassphrase,
+          removePlaygroundCertificate: regModal.removePlaygroundCertificate,
+          productionCertificateFileName: regModal.productionCertFileName ?? undefined,
+          productionCertificateBase64: regModal.productionCertBase64 ?? undefined,
+          productionCertificatePassphrase: regModal.productionCertPassphrase,
+          removeProductionCertificate: regModal.removeProductionCertificate,
         });
         onToast(`Pokladna „${regModal.name.trim()}“ aktualizována.`);
       }
@@ -600,6 +627,10 @@ export function AdminView({
         setRegErrors({ swift: msg });
       } else if (lower.includes('účt') || lower.includes('iban')) {
         setRegErrors({ accountNumber: msg });
+      } else if (lower.includes('testovací certifikát')) {
+        setRegErrors({ playgroundCertificate: msg });
+      } else if (lower.includes('ostrý certifikát')) {
+        setRegErrors({ productionCertificate: msg });
       } else {
         onToast(msg);
       }
@@ -720,7 +751,7 @@ export function AdminView({
         </div>
 
         {/* Admin sub-section navigation tabs */}
-        <div className="mt-4 flex items-center gap-1 overflow-x-auto border-t border-slate-100 pt-4">
+        <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-4">
           {(
             [
               { id: 'sales', label: 'Tržby & Excel', Icon: FileSpreadsheet, badge: 0 },
@@ -1398,11 +1429,16 @@ export function AdminView({
                   idProvoz: '11',
                   idPokl: `POKL-0${registers.length + 1}`,
                   bankParts: { prefix: '', accountNumber: '', bankCode: '', swift: '' },
-                  existingCertName: null,
-                  certFileName: null,
-                  certBase64: null,
-                  certPassphrase: '',
-                  removeCertificate: false,
+                  existingPlaygroundCertName: null,
+                  playgroundCertFileName: null,
+                  playgroundCertBase64: null,
+                  playgroundCertPassphrase: '',
+                  removePlaygroundCertificate: false,
+                  existingProductionCertName: null,
+                  productionCertFileName: null,
+                  productionCertBase64: null,
+                  productionCertPassphrase: '',
+                  removeProductionCertificate: false,
                 });
               }}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-4 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
@@ -1471,29 +1507,83 @@ export function AdminView({
                         )}
                       </div>
 
-                      {/* Certificate status */}
-                      <div className="rounded-xl border border-slate-200 bg-[#f4f5f7] p-3 text-xs">
-                        {reg.hasCertificate ? (
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-1.5 font-semibold text-teal-800">
-                              <KeyRound className="h-3.5 w-3.5 shrink-0" />
-                              <span className="truncate">{reg.certificateFileName}</span>
-                            </div>
-                            <div className="font-mono text-[10px] text-slate-500 truncate">
-                              SHA-256: {reg.certificateFingerprint?.slice(0, 24)}…
-                            </div>
-                            <div className="text-[11px] text-slate-500">
-                              Uloženo šifrovaně {formatDateTimeCs(reg.certificateUploadedAt ?? undefined)}
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-2 text-amber-800">
-                            <ShieldAlert className="h-4 w-4 shrink-0" />
-                            <span>
-                              Certifikát EET není nahrán (nutné pro Ostré prostředí EET).
+                      {/* Dual EET Certificate Status: Testovací (Playground) + Ostrý (Produkce) */}
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div
+                          className={`rounded-xl border p-3 text-xs ${
+                            customer.eetEnvironment === 'playground'
+                              ? 'border-amber-300 bg-amber-50/40'
+                              : 'border-slate-200 bg-[#f4f5f7]'
+                          }`}
+                        >
+                          <div className="mb-1 flex items-center justify-between gap-1">
+                            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                              Testovací (Playground)
                             </span>
+                            {customer.eetEnvironment === 'playground' && (
+                              <span className="text-[10px] font-semibold text-amber-800">
+                                Aktivní prostředí
+                              </span>
+                            )}
                           </div>
-                        )}
+                          {reg.hasPlaygroundCertificate ? (
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-1.5 font-semibold text-teal-800">
+                                <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate">{reg.playgroundCertificateFileName}</span>
+                              </div>
+                              <div className="font-mono text-[10px] text-slate-500 truncate">
+                                SHA-256: {reg.playgroundCertificateFingerprint?.slice(0, 18)}…
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                {formatDateTimeCs(reg.playgroundCertificateUploadedAt ?? undefined)}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5 text-amber-800">
+                              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                              <span>Nenahrán</span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div
+                          className={`rounded-xl border p-3 text-xs ${
+                            customer.eetEnvironment === 'production'
+                              ? 'border-teal-300 bg-teal-50/40'
+                              : 'border-slate-200 bg-[#f4f5f7]'
+                          }`}
+                        >
+                          <div className="mb-1 flex items-center justify-between gap-1">
+                            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                              Ostrý (Produkce)
+                            </span>
+                            {customer.eetEnvironment === 'production' && (
+                              <span className="text-[10px] font-semibold text-teal-800">
+                                Aktivní prostředí
+                              </span>
+                            )}
+                          </div>
+                          {reg.hasProductionCertificate ? (
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-1.5 font-semibold text-teal-800">
+                                <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate">{reg.productionCertificateFileName}</span>
+                              </div>
+                              <div className="font-mono text-[10px] text-slate-500 truncate">
+                                SHA-256: {reg.productionCertificateFingerprint?.slice(0, 18)}…
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                {formatDateTimeCs(reg.productionCertificateUploadedAt ?? undefined)}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5 text-amber-800">
+                              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                              <span>Nenahrán</span>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
 
@@ -1526,17 +1616,22 @@ export function AdminView({
                               idProvoz: reg.idProvoz,
                               idPokl: reg.idPokl,
                               bankParts: parseCzechBankAccountParts(reg.bankAccount, reg.bankSwift),
-                              existingCertName: reg.certificateFileName,
-                              certFileName: null,
-                              certBase64: null,
-                              certPassphrase: '',
-                              removeCertificate: false,
+                              existingPlaygroundCertName: reg.playgroundCertificateFileName,
+                              playgroundCertFileName: null,
+                              playgroundCertBase64: null,
+                              playgroundCertPassphrase: '',
+                              removePlaygroundCertificate: false,
+                              existingProductionCertName: reg.productionCertificateFileName,
+                              productionCertFileName: null,
+                              productionCertBase64: null,
+                              productionCertPassphrase: '',
+                              removeProductionCertificate: false,
                             });
                           }}
                           className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                         >
                           <Pencil className="h-3.5 w-3.5" />
-                          <span>Upravit / Certifikát</span>
+                          <span>Upravit / Certifikáty</span>
                         </button>
                         {registers.length > 1 && (
                           <button
@@ -2013,75 +2108,162 @@ export function AdminView({
                 helperText="Zadejte předčíslí (volitelné), číslo účtu, kód banky a SWIFT/BIC (doplní se automaticky dle ČNB). Tento účet se vloží do QR platby u každé účtenky z této pokladny."
               />
 
-              {/* Certificate Upload Box */}
-              <div
-                className={`space-y-2.5 rounded-xl border bg-[#f9fafb] p-3.5 ${
-                  regErrors.certificate ? 'border-rose-500' : 'border-slate-200'
-                }`}
-              >
-                <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-                  <ShieldCheck className="h-4 w-4 text-teal-700" />
-                  <span>Certifikát pro komunikaci s EET (.p12 / .pfx / .pem)</span>
+              {/* Dual Certificate Upload Boxes: Testovací (Playground) & Ostrý (Produkce) */}
+              <div className="space-y-3">
+                <p className="text-[11px] text-slate-500">
+                  Můžete mít nahrané oba certifikáty současně (šifrují se AES-256-GCM na serveru).
+                  Při odesílání se automaticky použije certifikát odpovídající zvolenému prostředí EET.
+                </p>
+
+                {/* 1. Testovací (Playground) Certificate */}
+                <div
+                  className={`space-y-2 rounded-xl border bg-[#f9fafb] p-3.5 ${
+                    regErrors.playgroundCertificate ? 'border-rose-500' : 'border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 text-amber-600" />
+                      <span>Testovací certifikát — EET Playground (.p12 / .pfx / .pem)</span>
+                    </div>
+                  </div>
+
+                  {regModal.playgroundCertFileName ? (
+                    <div className="text-xs font-medium text-teal-800">
+                      Vybrán nový soubor: {regModal.playgroundCertFileName}
+                    </div>
+                  ) : regModal.existingPlaygroundCertName && !regModal.removePlaygroundCertificate ? (
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-700">
+                      <span className="truncate">Aktuální: {regModal.existingPlaygroundCertName}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRegModal({ ...regModal, removePlaygroundCertificate: true })
+                        }
+                        className="text-rose-700 hover:underline shrink-0"
+                      >
+                        Odebrat
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-slate-500">
+                      Testovací certifikát není vybrán (z balíčku CAEET_Playground z eet.gov.cz).
+                    </div>
+                  )}
+
+                  <label className="flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                    <Upload className="h-4 w-4 text-amber-600" />
+                    <span>Nahrát testovací certifikát (.p12 / .pfx / .pem)</span>
+                    <input
+                      type="file"
+                      accept=".p12,.pfx,.pem,.crt,.cer"
+                      onChange={(e) => handleCertFileChange('playground', e)}
+                      className="sr-only"
+                    />
+                  </label>
+
+                  {regErrors.playgroundCertificate && (
+                    <p role="alert" className="text-xs font-medium text-rose-700">
+                      {regErrors.playgroundCertificate}
+                    </p>
+                  )}
+
+                  {regModal.playgroundCertBase64 && (
+                    <div>
+                      <label
+                        htmlFor="reg-playground-cert-pass"
+                        className="block text-[11px] font-medium text-slate-600"
+                      >
+                        Heslo k testovacímu certifikátu (volitelné — ukládá se šifrovaně)
+                      </label>
+                      <input
+                        id="reg-playground-cert-pass"
+                        type="password"
+                        value={regModal.playgroundCertPassphrase}
+                        onChange={(e) =>
+                          setRegModal({ ...regModal, playgroundCertPassphrase: e.target.value })
+                        }
+                        placeholder="Heslo k testovacímu .p12 certifikátu (např. eet)"
+                        className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 text-xs focus:border-teal-700 focus:outline-none"
+                      />
+                    </div>
+                  )}
                 </div>
 
-                {regModal.certFileName ? (
-                  <div className="text-xs font-medium text-teal-800">
-                    Vybrán nový soubor: {regModal.certFileName}
+                {/* 2. Ostrý (Produkce) Certificate */}
+                <div
+                  className={`space-y-2 rounded-xl border bg-[#f9fafb] p-3.5 ${
+                    regErrors.productionCertificate ? 'border-rose-500' : 'border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 text-teal-700" />
+                      <span>Ostrý certifikát — Produkční EET (.p12 / .pfx / .pem)</span>
+                    </div>
                   </div>
-                ) : regModal.existingCertName && !regModal.removeCertificate ? (
-                  <div className="flex items-center justify-between gap-2 text-xs text-slate-700">
-                    <span className="truncate">Aktuální: {regModal.existingCertName}</span>
-                    <button
-                      type="button"
-                      onClick={() => setRegModal({ ...regModal, removeCertificate: true })}
-                      className="text-rose-700 hover:underline shrink-0"
-                    >
-                      Odebrat
-                    </button>
-                  </div>
-                ) : (
-                  <div className="text-xs text-slate-500">
-                    Žádný certifikát není vybrán (šifruje se AES-256-GCM na serveru).
-                  </div>
-                )}
 
-                <label className="flex min-h-[42px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">
-                  <Upload className="h-4 w-4 text-teal-700" />
-                  <span>Nahrát soubor certifikátu (.p12 / .pfx / .pem)</span>
-                  <input
-                    type="file"
-                    accept=".p12,.pfx,.pem,.crt,.cer"
-                    onChange={handleCertFileChange}
-                    className="sr-only"
-                  />
-                </label>
+                  {regModal.productionCertFileName ? (
+                    <div className="text-xs font-medium text-teal-800">
+                      Vybrán nový soubor: {regModal.productionCertFileName}
+                    </div>
+                  ) : regModal.existingProductionCertName && !regModal.removeProductionCertificate ? (
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-700">
+                      <span className="truncate">Aktuální: {regModal.existingProductionCertName}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRegModal({ ...regModal, removeProductionCertificate: true })
+                        }
+                        className="text-rose-700 hover:underline shrink-0"
+                      >
+                        Odebrat
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-slate-500">
+                      Ostrý certifikát není vybrán (z portálu MOJE daně / DIS+).
+                    </div>
+                  )}
 
-                {regErrors.certificate && (
-                  <p role="alert" className="text-xs font-medium text-rose-700">
-                    {regErrors.certificate}
-                  </p>
-                )}
-
-                {regModal.certBase64 && (
-                  <div>
-                    <label
-                      htmlFor="reg-cert-pass"
-                      className="block text-[11px] font-medium text-slate-600"
-                    >
-                      Heslo k certifikátu (volitelné — ukládá se šifrovaně)
-                    </label>
+                  <label className="flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                    <Upload className="h-4 w-4 text-teal-700" />
+                    <span>Nahrát ostrý certifikát (.p12 / .pfx / .pem)</span>
                     <input
-                      id="reg-cert-pass"
-                      type="password"
-                      value={regModal.certPassphrase}
-                      onChange={(e) =>
-                        setRegModal({ ...regModal, certPassphrase: e.target.value })
-                      }
-                      placeholder="Heslo k .p12 certifikátu"
-                      className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 text-xs focus:border-teal-700 focus:outline-none"
+                      type="file"
+                      accept=".p12,.pfx,.pem,.crt,.cer"
+                      onChange={(e) => handleCertFileChange('production', e)}
+                      className="sr-only"
                     />
-                  </div>
-                )}
+                  </label>
+
+                  {regErrors.productionCertificate && (
+                    <p role="alert" className="text-xs font-medium text-rose-700">
+                      {regErrors.productionCertificate}
+                    </p>
+                  )}
+
+                  {regModal.productionCertBase64 && (
+                    <div>
+                      <label
+                        htmlFor="reg-production-cert-pass"
+                        className="block text-[11px] font-medium text-slate-600"
+                      >
+                        Heslo k ostrému certifikátu (volitelné — ukládá se šifrovaně)
+                      </label>
+                      <input
+                        id="reg-production-cert-pass"
+                        type="password"
+                        value={regModal.productionCertPassphrase}
+                        onChange={(e) =>
+                          setRegModal({ ...regModal, productionCertPassphrase: e.target.value })
+                        }
+                        placeholder="Heslo k ostrému .p12 certifikátu"
+                        className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 text-xs focus:border-teal-700 focus:outline-none"
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="flex gap-2 pt-1">

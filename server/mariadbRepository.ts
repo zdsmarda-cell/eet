@@ -119,6 +119,8 @@ function mapCustomerRow(row: RowDataPacket): CustomerProfile {
 }
 
 function mapRegisterRow(row: RowDataPacket): RegisterItem {
+  const hasProd = Boolean(row.has_cert);
+  const hasPlayground = Boolean(row.has_playground_cert);
   return {
     id: String(row.id),
     name: String(row.name),
@@ -126,10 +128,24 @@ function mapRegisterRow(row: RowDataPacket): RegisterItem {
     idPokl: String(row.id_pokl),
     bankAccount: String(row.bank_account || ''),
     bankSwift: String(row.bank_swift || ''),
-    hasCertificate: Boolean(row.has_cert),
+    hasCertificate: hasProd || hasPlayground,
     certificateFileName: row.cert_file_name ? String(row.cert_file_name) : null,
     certificateFingerprint: row.cert_fingerprint ? String(row.cert_fingerprint) : null,
     certificateUploadedAt: row.cert_uploaded_at ? toIso(row.cert_uploaded_at) : null,
+    hasProductionCertificate: hasProd,
+    productionCertificateFileName: row.cert_file_name ? String(row.cert_file_name) : null,
+    productionCertificateFingerprint: row.cert_fingerprint ? String(row.cert_fingerprint) : null,
+    productionCertificateUploadedAt: row.cert_uploaded_at ? toIso(row.cert_uploaded_at) : null,
+    hasPlaygroundCertificate: hasPlayground,
+    playgroundCertificateFileName: row.playground_cert_file_name
+      ? String(row.playground_cert_file_name)
+      : null,
+    playgroundCertificateFingerprint: row.playground_cert_fingerprint
+      ? String(row.playground_cert_fingerprint)
+      : null,
+    playgroundCertificateUploadedAt: row.playground_cert_uploaded_at
+      ? toIso(row.playground_cert_uploaded_at)
+      : null,
     active: Boolean(row.active),
     createdAt: toIso(row.created_at),
   };
@@ -184,6 +200,10 @@ const SCHEMA_STATEMENTS = [
     cert_fingerprint CHAR(64) NULL,
     cert_encrypted_blob MEDIUMTEXT NULL,
     cert_uploaded_at DATETIME(3) NULL,
+    playground_cert_file_name VARCHAR(200) NULL,
+    playground_cert_fingerprint CHAR(64) NULL,
+    playground_cert_encrypted_blob MEDIUMTEXT NULL,
+    playground_cert_uploaded_at DATETIME(3) NULL,
     active TINYINT(1) NOT NULL DEFAULT 1,
     created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     INDEX idx_reg_customer (customer_id, active),
@@ -365,6 +385,18 @@ export class MariaDbRepository implements DataStore {
       );
       await conn.execute(
         "ALTER TABLE registers ADD COLUMN IF NOT EXISTS bank_swift VARCHAR(16) NOT NULL DEFAULT '' AFTER bank_account"
+      );
+      await conn.execute(
+        'ALTER TABLE registers ADD COLUMN IF NOT EXISTS playground_cert_file_name VARCHAR(200) NULL AFTER cert_uploaded_at'
+      );
+      await conn.execute(
+        'ALTER TABLE registers ADD COLUMN IF NOT EXISTS playground_cert_fingerprint CHAR(64) NULL AFTER playground_cert_file_name'
+      );
+      await conn.execute(
+        'ALTER TABLE registers ADD COLUMN IF NOT EXISTS playground_cert_encrypted_blob MEDIUMTEXT NULL AFTER playground_cert_fingerprint'
+      );
+      await conn.execute(
+        'ALTER TABLE registers ADD COLUMN IF NOT EXISTS playground_cert_uploaded_at DATETIME(3) NULL AFTER playground_cert_encrypted_blob'
       );
       await conn.execute(
         'ALTER TABLE receipts ADD COLUMN IF NOT EXISTS variable_symbol VARCHAR(16) NULL AFTER receipt_number'
@@ -659,9 +691,14 @@ export class MariaDbRepository implements DataStore {
 
   async listRegisters(customerId: string): Promise<RegisterItem[]> {
     const [rows] = await this.pool.execute<RowDataPacket[]>(
-      `SELECT id, name, id_provoz, id_pokl, bank_account, bank_swift, cert_file_name, cert_fingerprint,
+      `SELECT id, name, id_provoz, id_pokl, bank_account, bank_swift,
+              cert_file_name, cert_fingerprint,
               (cert_encrypted_blob IS NOT NULL) AS has_cert,
-              cert_uploaded_at, active, created_at
+              cert_uploaded_at,
+              playground_cert_file_name, playground_cert_fingerprint,
+              (playground_cert_encrypted_blob IS NOT NULL) AS has_playground_cert,
+              playground_cert_uploaded_at,
+              active, created_at
        FROM registers
        WHERE customer_id = ?
        ORDER BY created_at ASC`,
@@ -694,6 +731,14 @@ export class MariaDbRepository implements DataStore {
       certificateFileName: null,
       certificateFingerprint: null,
       certificateUploadedAt: null,
+      hasProductionCertificate: false,
+      productionCertificateFileName: null,
+      productionCertificateFingerprint: null,
+      productionCertificateUploadedAt: null,
+      hasPlaygroundCertificate: false,
+      playgroundCertificateFileName: null,
+      playgroundCertificateFingerprint: null,
+      playgroundCertificateUploadedAt: null,
       active: true,
       createdAt: new Date().toISOString(),
     };
@@ -701,13 +746,16 @@ export class MariaDbRepository implements DataStore {
 
   async getRegisterCertificateSecret(
     customerId: string,
-    registerId: string
+    registerId: string,
+    environment: EetEnvironment = 'production'
   ): Promise<StoredCertificateSecret | null> {
+    const col =
+      environment === 'playground' ? 'playground_cert_encrypted_blob' : 'cert_encrypted_blob';
     const [rows] = await this.pool.execute<RowDataPacket[]>(
-      'SELECT cert_encrypted_blob FROM registers WHERE id = ? AND customer_id = ? LIMIT 1',
+      `SELECT ${col} AS blob_data FROM registers WHERE id = ? AND customer_id = ? LIMIT 1`,
       [registerId, customerId]
     );
-    const blob = rows[0]?.cert_encrypted_blob;
+    const blob = rows[0]?.blob_data;
     if (typeof blob !== 'string' || !blob) return null;
     return decryptCertificatePayload(blob);
   }
@@ -722,24 +770,52 @@ export class MariaDbRepository implements DataStore {
     certificateFileName?: string | null;
     certificateBase64?: string | null;
     certificatePassphrase?: string;
+    productionCertificateFileName?: string | null;
+    productionCertificateBase64?: string | null;
+    productionCertificatePassphrase?: string;
+    playgroundCertificateFileName?: string | null;
+    playgroundCertificateBase64?: string | null;
+    playgroundCertificatePassphrase?: string;
   }): Promise<RegisterItem> {
     const id = `reg-${crypto.randomUUID().slice(0, 8)}`;
     const nowIso = new Date().toISOString();
     const nowSql = toMysqlDateTime(nowIso)!;
-    const hasCert = Boolean(params.certificateBase64 && params.certificateFileName);
-    const certFileName = hasCert ? params.certificateFileName!.trim().slice(0, 180) : null;
-    const certFingerprint = hasCert ? sha256Hex(params.certificateBase64!) : null;
-    const certEncrypted = hasCert
-      ? encryptCertificatePayload(params.certificateBase64!, params.certificatePassphrase ?? '')
-      : null;
+
+    const prodFileNameRaw =
+      params.productionCertificateFileName !== undefined
+        ? params.productionCertificateFileName
+        : params.certificateFileName;
+    const prodBase64 =
+      params.productionCertificateBase64 !== undefined
+        ? params.productionCertificateBase64
+        : params.certificateBase64;
+    const prodPass =
+      params.productionCertificatePassphrase !== undefined
+        ? params.productionCertificatePassphrase
+        : (params.certificatePassphrase ?? '');
+    const hasProd = Boolean(prodBase64 && prodFileNameRaw);
+    const prodFileName = hasProd ? prodFileNameRaw!.trim().slice(0, 180) : null;
+    const prodFingerprint = hasProd ? sha256Hex(prodBase64!) : null;
+    const prodEncrypted = hasProd ? encryptCertificatePayload(prodBase64!, prodPass) : null;
+
+    const pgFileNameRaw = params.playgroundCertificateFileName ?? null;
+    const pgBase64 = params.playgroundCertificateBase64 ?? null;
+    const pgPass = params.playgroundCertificatePassphrase ?? '';
+    const hasPg = Boolean(pgBase64 && pgFileNameRaw);
+    const pgFileName = hasPg ? pgFileNameRaw!.trim().slice(0, 180) : null;
+    const pgFingerprint = hasPg ? sha256Hex(pgBase64!) : null;
+    const pgEncrypted = hasPg ? encryptCertificatePayload(pgBase64!, pgPass) : null;
+
     const bankAccount = normalizeBankAccountInput(params.bankAccount ?? '');
     const bankSwift = normalizeSwiftBic(params.bankSwift);
 
     await this.pool.execute(
       `INSERT INTO registers (
         id, customer_id, name, id_provoz, id_pokl, bank_account, bank_swift,
-        cert_file_name, cert_fingerprint, cert_encrypted_blob, cert_uploaded_at, active, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+        cert_file_name, cert_fingerprint, cert_encrypted_blob, cert_uploaded_at,
+        playground_cert_file_name, playground_cert_fingerprint, playground_cert_encrypted_blob, playground_cert_uploaded_at,
+        active, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
       [
         id,
         params.customerId,
@@ -748,10 +824,14 @@ export class MariaDbRepository implements DataStore {
         params.idPokl.trim() || 'POKL-01',
         bankAccount,
         bankSwift,
-        certFileName,
-        certFingerprint,
-        certEncrypted,
-        hasCert ? nowSql : null,
+        prodFileName,
+        prodFingerprint,
+        prodEncrypted,
+        hasProd ? nowSql : null,
+        pgFileName,
+        pgFingerprint,
+        pgEncrypted,
+        hasPg ? nowSql : null,
         nowSql,
       ]
     );
@@ -768,10 +848,18 @@ export class MariaDbRepository implements DataStore {
       idPokl: params.idPokl.trim() || 'POKL-01',
       bankAccount,
       bankSwift,
-      hasCertificate: hasCert,
-      certificateFileName: certFileName,
-      certificateFingerprint: certFingerprint,
-      certificateUploadedAt: hasCert ? nowIso : null,
+      hasCertificate: hasProd || hasPg,
+      certificateFileName: prodFileName,
+      certificateFingerprint: prodFingerprint,
+      certificateUploadedAt: hasProd ? nowIso : null,
+      hasProductionCertificate: hasProd,
+      productionCertificateFileName: prodFileName,
+      productionCertificateFingerprint: prodFingerprint,
+      productionCertificateUploadedAt: hasProd ? nowIso : null,
+      hasPlaygroundCertificate: hasPg,
+      playgroundCertificateFileName: pgFileName,
+      playgroundCertificateFingerprint: pgFingerprint,
+      playgroundCertificateUploadedAt: hasPg ? nowIso : null,
       active: true,
       createdAt: nowIso,
     };
@@ -791,6 +879,14 @@ export class MariaDbRepository implements DataStore {
       certificateBase64?: string | null;
       certificatePassphrase?: string;
       removeCertificate?: boolean;
+      productionCertificateFileName?: string | null;
+      productionCertificateBase64?: string | null;
+      productionCertificatePassphrase?: string;
+      removeProductionCertificate?: boolean;
+      playgroundCertificateFileName?: string | null;
+      playgroundCertificateBase64?: string | null;
+      playgroundCertificatePassphrase?: string;
+      removePlaygroundCertificate?: boolean;
     }
   ): Promise<RegisterItem | null> {
     const sets: string[] = [];
@@ -821,18 +917,51 @@ export class MariaDbRepository implements DataStore {
       values.push(patch.active ? 1 : 0);
     }
 
-    if (patch.removeCertificate) {
+    const removeProd = Boolean(patch.removeProductionCertificate ?? patch.removeCertificate);
+    const prodFileName =
+      patch.productionCertificateFileName !== undefined
+        ? patch.productionCertificateFileName
+        : patch.certificateFileName;
+    const prodBase64 =
+      patch.productionCertificateBase64 !== undefined
+        ? patch.productionCertificateBase64
+        : patch.certificateBase64;
+    const prodPass =
+      patch.productionCertificatePassphrase !== undefined
+        ? patch.productionCertificatePassphrase
+        : (patch.certificatePassphrase ?? '');
+
+    if (removeProd) {
       sets.push(
         'cert_file_name = NULL, cert_fingerprint = NULL, cert_encrypted_blob = NULL, cert_uploaded_at = NULL'
       );
-    } else if (patch.certificateBase64 && patch.certificateFileName) {
+    } else if (prodBase64 && prodFileName) {
       sets.push(
         'cert_file_name = ?, cert_fingerprint = ?, cert_encrypted_blob = ?, cert_uploaded_at = ?'
       );
       values.push(
-        patch.certificateFileName.trim().slice(0, 180),
-        sha256Hex(patch.certificateBase64),
-        encryptCertificatePayload(patch.certificateBase64, patch.certificatePassphrase ?? ''),
+        prodFileName.trim().slice(0, 180),
+        sha256Hex(prodBase64),
+        encryptCertificatePayload(prodBase64, prodPass),
+        toMysqlDateTime(new Date().toISOString())
+      );
+    }
+
+    if (patch.removePlaygroundCertificate) {
+      sets.push(
+        'playground_cert_file_name = NULL, playground_cert_fingerprint = NULL, playground_cert_encrypted_blob = NULL, playground_cert_uploaded_at = NULL'
+      );
+    } else if (patch.playgroundCertificateBase64 && patch.playgroundCertificateFileName) {
+      sets.push(
+        'playground_cert_file_name = ?, playground_cert_fingerprint = ?, playground_cert_encrypted_blob = ?, playground_cert_uploaded_at = ?'
+      );
+      values.push(
+        patch.playgroundCertificateFileName.trim().slice(0, 180),
+        sha256Hex(patch.playgroundCertificateBase64),
+        encryptCertificatePayload(
+          patch.playgroundCertificateBase64,
+          patch.playgroundCertificatePassphrase ?? ''
+        ),
         toMysqlDateTime(new Date().toISOString())
       );
     }
@@ -846,9 +975,14 @@ export class MariaDbRepository implements DataStore {
     }
 
     const [rows] = await this.pool.execute<RowDataPacket[]>(
-      `SELECT id, name, id_provoz, id_pokl, bank_account, bank_swift, cert_file_name, cert_fingerprint,
+      `SELECT id, name, id_provoz, id_pokl, bank_account, bank_swift,
+              cert_file_name, cert_fingerprint,
               (cert_encrypted_blob IS NOT NULL) AS has_cert,
-              cert_uploaded_at, active, created_at
+              cert_uploaded_at,
+              playground_cert_file_name, playground_cert_fingerprint,
+              (playground_cert_encrypted_blob IS NOT NULL) AS has_playground_cert,
+              playground_cert_uploaded_at,
+              active, created_at
        FROM registers WHERE id = ? AND customer_id = ? LIMIT 1`,
       [registerId, customerId]
     );

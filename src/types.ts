@@ -32,6 +32,14 @@ export interface RegisterItem {
   certificateFileName: string | null;
   certificateFingerprint: string | null;
   certificateUploadedAt: string | null;
+  hasProductionCertificate: boolean;
+  productionCertificateFileName: string | null;
+  productionCertificateFingerprint: string | null;
+  productionCertificateUploadedAt: string | null;
+  hasPlaygroundCertificate: boolean;
+  playgroundCertificateFileName: string | null;
+  playgroundCertificateFingerprint: string | null;
+  playgroundCertificateUploadedAt: string | null;
   active: boolean;
   createdAt: string;
 }

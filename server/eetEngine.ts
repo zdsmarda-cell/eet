@@ -339,12 +339,22 @@ export async function testEetConnection(params: {
   customer: CustomerProfile;
   register: Pick<
     RegisterItem,
-    'id' | 'name' | 'idProvoz' | 'idPokl' | 'hasCertificate' | 'certificateFileName'
+    | 'id'
+    | 'name'
+    | 'idProvoz'
+    | 'idPokl'
+    | 'hasCertificate'
+    | 'certificateFileName'
+    | 'hasProductionCertificate'
+    | 'productionCertificateFileName'
+    | 'hasPlaygroundCertificate'
+    | 'playgroundCertificateFileName'
   >;
   certificateSecret: StoredCertificateSecret | null;
+  environmentOverride?: EetEnvironment;
 }): Promise<EetConnectionTestResult> {
-  const { customer, register, certificateSecret } = params;
-  const env: EetEnvironment = customer.eetEnvironment;
+  const { customer, register, certificateSecret, environmentOverride } = params;
+  const env: EetEnvironment = environmentOverride ?? customer.eetEnvironment;
   const customUrl = customer.eetCustomUrl.trim();
   const endpoint = customUrl || EET_ENDPOINTS[env];
 
@@ -380,15 +390,17 @@ export async function testEetConnection(params: {
     };
   }
 
-  if (!register.hasCertificate || !certificateSecret) {
+  const hasEnvCert =
+    env === 'playground' ? register.hasPlaygroundCertificate : register.hasProductionCertificate;
+  if (!hasEnvCert || !certificateSecret) {
     return {
       ok: false,
       endpoint,
       environment: env,
       message:
         env === 'playground'
-          ? 'Aktivní pokladna nemá nahraný certifikát. Nahrajte testovací .p12/.pfx certifikát z balíčku CAEET_Playground (eet.gov.cz) v Administraci → Pokladny a certifikáty.'
-          : 'Aktivní pokladna nemá nahraný produkční certifikát (.p12 / .pfx z portálu MOJE daně / DIS+).',
+          ? 'Aktivní pokladna nemá nahraný testovací certifikát (Playground). Nahrajte .p12/.pfx certifikát z balíčku CAEET_Playground (eet.gov.cz) v Administraci → Pokladny a certifikáty.'
+          : 'Aktivní pokladna nemá nahraný ostrý certifikát (Produkce). Nahrajte produkční .p12/.pfx certifikát z portálu MOJE daně / DIS+ v Administraci → Pokladny a certifikáty.',
       warnings: [],
     };
   }
@@ -486,7 +498,17 @@ export async function processServerEetSubmission(params: {
   customer: CustomerProfile;
   register: Pick<
     RegisterItem,
-    'idProvoz' | 'idPokl' | 'hasCertificate' | 'certificateFingerprint' | 'certificateFileName'
+    | 'idProvoz'
+    | 'idPokl'
+    | 'hasCertificate'
+    | 'certificateFingerprint'
+    | 'certificateFileName'
+    | 'hasProductionCertificate'
+    | 'productionCertificateFingerprint'
+    | 'productionCertificateFileName'
+    | 'hasPlaygroundCertificate'
+    | 'playgroundCertificateFingerprint'
+    | 'playgroundCertificateFileName'
   >;
   certificateSecret: StoredCertificateSecret | null;
   receiptNumber: string;
@@ -496,6 +518,7 @@ export async function processServerEetSubmission(params: {
   eetRequested: boolean;
   firstSubmission: boolean;
   existingRecord?: EetRecord;
+  environmentOverride?: EetEnvironment;
 }): Promise<EetRecord> {
   const {
     customer,
@@ -508,9 +531,21 @@ export async function processServerEetSubmission(params: {
     eetRequested,
     firstSubmission,
     existingRecord,
+    environmentOverride,
   } = params;
 
-  const env: EetEnvironment = customer.eetEnvironment;
+  const env: EetEnvironment =
+    environmentOverride ?? existingRecord?.environment ?? customer.eetEnvironment;
+  const hasEnvCert =
+    env === 'playground' ? register.hasPlaygroundCertificate : register.hasProductionCertificate;
+  const envCertFingerprint =
+    env === 'playground'
+      ? register.playgroundCertificateFingerprint
+      : register.productionCertificateFingerprint;
+  const envCertFileName =
+    env === 'playground'
+      ? register.playgroundCertificateFileName
+      : register.productionCertificateFileName;
   const nowIso = new Date().toISOString();
   const customUrl = customer.eetCustomUrl.trim();
   const targetEndpoint = customUrl || EET_ENDPOINTS[env];
@@ -645,7 +680,7 @@ export async function processServerEetSubmission(params: {
   // Try parsing certificate if present so we can compute real RSA PKP/BKP and sign SOAP
   let parsedCert: ParsedRegisterCertificate | null = null;
   let certParseError: string | null = null;
-  if (register.hasCertificate && certificateSecret) {
+  if (hasEnvCert && certificateSecret) {
     try {
       parsedCert = parseRegisterCertificate(
         certificateSecret.rawBase64,
@@ -665,7 +700,7 @@ export async function processServerEetSubmission(params: {
     datTrzby: structuredData.datTrzby,
     celkTrzba: structuredData.celkTrzba,
     privateKeyPem: parsedCert?.privateKeyPem,
-    fallbackSeed: register.certificateFingerprint || customer.id,
+    fallbackSeed: envCertFingerprint || customer.id,
   });
 
   const pkp = existingRecord?.pkp ?? auditCodes.pkp;
@@ -750,11 +785,11 @@ export async function processServerEetSubmission(params: {
   }
 
   // Require a valid uploaded certificate for live Finanční správa SOAP signing (both Playground and Production)
-  if (!register.hasCertificate || !certificateSecret) {
+  if (!hasEnvCert || !certificateSecret) {
     const missingCertMsg =
       env === 'playground'
         ? 'Pro živé odeslání do EET Playground (pg.trzbyeet.gov.cz) nahrajte testovací pokladní certifikát (.p12 / .pfx z eet.gov.cz) v Administraci → Pokladny a certifikáty. Účtenka byla uložena do offline fronty.'
-        : 'Pro odeslání do ostrého EET (trzbyeet.gov.cz) nahrajte pokladní certifikát (.p12 / .pfx z DIS+ / MOJE daně) v Administraci → Pokladny a certifikáty. Účtenka byla uložena do offline fronty.';
+        : 'Pro odeslání do ostrého EET (trzbyeet.gov.cz) nahrajte ostrý pokladní certifikát (.p12 / .pfx z DIS+ / MOJE daně) v Administraci → Pokladny a certifikáty. Účtenka byla uložena do offline fronty.';
     return queueOffline(
       'failed',
       missingCertMsg,
@@ -790,7 +825,7 @@ export async function processServerEetSubmission(params: {
     },
   });
 
-  const certSubject = parsedCert.subjectCn || register.certificateFileName || 'Pokladní certifikát';
+  const certSubject = parsedCert.subjectCn || envCertFileName || 'Pokladní certifikát';
   const wasPreviouslyOffline = Boolean(existingRecord?.generatedOfflineAt) || !firstSubmission;
 
   const timeoutMs = firstSubmission ? EET_IMMEDIATE_TIMEOUT_MS : EET_RETRY_TIMEOUT_MS;

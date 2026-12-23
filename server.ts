@@ -33,8 +33,17 @@ async function startServer() {
   // Production combined fallback (if FE dist/ exists next to server.ts)
   const distDir = path.resolve(process.cwd(), 'dist');
   if (fs.existsSync(path.join(distDir, 'index.html'))) {
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('sw.js') || filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

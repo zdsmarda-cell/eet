@@ -279,15 +279,25 @@ export function SettingsView({
               className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium focus:border-teal-700 focus:outline-none"
             >
               {registers.length === 0 && <option value="">Žádná pokladna</option>}
-              {registers.map((reg) => (
-                <option key={reg.id} value={reg.id}>
-                  {reg.name} ({reg.idProvoz} / {reg.idPokl})
-                  {reg.hasCertificate ? ' · Certifikát OK' : ' · Bez certifikátu'}
-                </option>
-              ))}
+              {registers.map((reg) => {
+                const certSummary =
+                  reg.hasPlaygroundCertificate && reg.hasProductionCertificate
+                    ? ' · Test + Ostrý certifikát OK'
+                    : reg.hasProductionCertificate
+                      ? ' · Ostrý certifikát OK'
+                      : reg.hasPlaygroundCertificate
+                        ? ' · Testovací certifikát OK'
+                        : ' · Bez certifikátu';
+                return (
+                  <option key={reg.id} value={reg.id}>
+                    {reg.name} ({reg.idProvoz} / {reg.idPokl})
+                    {certSummary}
+                  </option>
+                );
+              })}
             </select>
             {activeRegister && (
-              <div className="mt-1 space-y-0.5 text-[11px] text-slate-500">
+              <div className="mt-1.5 space-y-1 text-[11px] text-slate-500">
                 <p>
                   Účet pokladny pro QR platbu:{' '}
                   {activeRegister.bankAccount ? (
@@ -299,11 +309,39 @@ export function SettingsView({
                     'nenastaven — nastavte jej v Administrace → Pokladny & certifikáty'
                   )}
                 </p>
-                <p>
-                  Certifikát pokladny:{' '}
-                  {activeRegister.hasCertificate
-                    ? activeRegister.certificateFileName
-                    : 'nenahrán — nahrajte jej v Administrace → Pokladny & certifikáty'}
+                <p
+                  className={
+                    form.eetEnvironment === 'playground' ? 'font-medium text-slate-800' : ''
+                  }
+                >
+                  Testovací certifikát (Playground)
+                  {form.eetEnvironment === 'playground' ? ' [aktivní]' : ''}:{' '}
+                  {activeRegister.hasPlaygroundCertificate ? (
+                    <span className="font-semibold text-teal-800">
+                      {activeRegister.playgroundCertificateFileName}
+                    </span>
+                  ) : (
+                    <span className="text-amber-800">
+                      nenahrán — nahrajte jej v Administrace → Pokladny & certifikáty
+                    </span>
+                  )}
+                </p>
+                <p
+                  className={
+                    form.eetEnvironment === 'production' ? 'font-medium text-slate-800' : ''
+                  }
+                >
+                  Ostrý certifikát (Produkce)
+                  {form.eetEnvironment === 'production' ? ' [aktivní]' : ''}:{' '}
+                  {activeRegister.hasProductionCertificate ? (
+                    <span className="font-semibold text-teal-800">
+                      {activeRegister.productionCertificateFileName}
+                    </span>
+                  ) : (
+                    <span className="text-amber-800">
+                      nenahrán — nahrajte jej v Administrace → Pokladny & certifikáty
+                    </span>
+                  )}
                 </p>
               </div>
             )}
@@ -321,7 +359,10 @@ export function SettingsView({
                   setTestingEet(true);
                   setEetTestResult(null);
                   try {
-                    const res = await apiClient.testEetConnection(form.activeRegisterId);
+                    const res = await apiClient.testEetConnection(
+                      form.activeRegisterId,
+                      form.eetEnvironment
+                    );
                     setEetTestResult(res);
                   } catch (err) {
                     setEetTestResult({

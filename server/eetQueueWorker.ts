@@ -76,11 +76,20 @@ export async function processPendingEetQueue(store: DataStore): Promise<EetQueue
       }
 
       const register = await store.getRegisterForSale(customer.id, receipt.registerId);
-      const certificateSecret = await store.getRegisterCertificateSecret(customer.id, register.id);
+      const targetEnv = receipt.eet.environment;
+      const hasEnvCert =
+        targetEnv === 'playground'
+          ? register.hasPlaygroundCertificate
+          : register.hasProductionCertificate;
+      const certificateSecret = await store.getRegisterCertificateSecret(
+        customer.id,
+        register.id,
+        targetEnv
+      );
 
-      // Do not spam failed attempts when the register still has no certificate uploaded;
+      // Do not spam failed attempts when the register still has no certificate uploaded for this environment;
       // as soon as a certificate is uploaded, the next tick will submit automatically.
-      if (!register.hasCertificate || !certificateSecret) {
+      if (!hasEnvCert || !certificateSecret) {
         summary.skippedNoCert += 1;
         continue;
       }

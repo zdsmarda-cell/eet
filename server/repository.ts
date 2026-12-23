@@ -54,6 +54,10 @@ interface StoredRegister {
   certificateFingerprint: string | null;
   certificateEncryptedBlob: string | null;
   certificateUploadedAt: string | null;
+  playgroundCertificateFileName?: string | null;
+  playgroundCertificateFingerprint?: string | null;
+  playgroundCertificateEncryptedBlob?: string | null;
+  playgroundCertificateUploadedAt?: string | null;
   active: boolean;
   createdAt: string;
 }
@@ -127,6 +131,8 @@ function stripSensitiveCustomer(c: StoredCustomer): CustomerProfile {
 }
 
 function toPublicRegister(r: StoredRegister): RegisterItem {
+  const hasProd = Boolean(r.certificateEncryptedBlob);
+  const hasPlayground = Boolean(r.playgroundCertificateEncryptedBlob);
   return {
     id: r.id,
     name: r.name,
@@ -134,10 +140,18 @@ function toPublicRegister(r: StoredRegister): RegisterItem {
     idPokl: r.idPokl,
     bankAccount: r.bankAccount ?? '',
     bankSwift: r.bankSwift ?? '',
-    hasCertificate: Boolean(r.certificateEncryptedBlob),
-    certificateFileName: r.certificateFileName,
-    certificateFingerprint: r.certificateFingerprint,
-    certificateUploadedAt: r.certificateUploadedAt,
+    hasCertificate: hasProd || hasPlayground,
+    certificateFileName: r.certificateFileName ?? null,
+    certificateFingerprint: r.certificateFingerprint ?? null,
+    certificateUploadedAt: r.certificateUploadedAt ?? null,
+    hasProductionCertificate: hasProd,
+    productionCertificateFileName: r.certificateFileName ?? null,
+    productionCertificateFingerprint: r.certificateFingerprint ?? null,
+    productionCertificateUploadedAt: r.certificateUploadedAt ?? null,
+    hasPlaygroundCertificate: hasPlayground,
+    playgroundCertificateFileName: r.playgroundCertificateFileName ?? null,
+    playgroundCertificateFingerprint: r.playgroundCertificateFingerprint ?? null,
+    playgroundCertificateUploadedAt: r.playgroundCertificateUploadedAt ?? null,
     active: r.active,
     createdAt: r.createdAt,
   };
@@ -196,6 +210,10 @@ function createSeedState(): DatabaseState {
     certificateFingerprint: null,
     certificateEncryptedBlob: null,
     certificateUploadedAt: null,
+    playgroundCertificateFileName: null,
+    playgroundCertificateFingerprint: null,
+    playgroundCertificateEncryptedBlob: null,
+    playgroundCertificateUploadedAt: null,
     active: true,
     createdAt: nowIso,
   };
@@ -368,6 +386,10 @@ class ServerRepository {
       certificateFingerprint: null,
       certificateEncryptedBlob: null,
       certificateUploadedAt: null,
+      playgroundCertificateFileName: null,
+      playgroundCertificateFingerprint: null,
+      playgroundCertificateEncryptedBlob: null,
+      playgroundCertificateUploadedAt: null,
       active: true,
       createdAt: nowIso,
     });
@@ -477,6 +499,14 @@ class ServerRepository {
       certificateFileName: null,
       certificateFingerprint: null,
       certificateUploadedAt: null,
+      hasProductionCertificate: false,
+      productionCertificateFileName: null,
+      productionCertificateFingerprint: null,
+      productionCertificateUploadedAt: null,
+      hasPlaygroundCertificate: false,
+      playgroundCertificateFileName: null,
+      playgroundCertificateFingerprint: null,
+      playgroundCertificateUploadedAt: null,
       active: true,
       createdAt: new Date().toISOString(),
     };
@@ -484,13 +514,19 @@ class ServerRepository {
 
   getRegisterCertificateSecret(
     customerId: string,
-    registerId: string
+    registerId: string,
+    environment: EetEnvironment = 'production'
   ): StoredCertificateSecret | null {
     const reg = this.state.registers.find(
       (r) => r.id === registerId && r.customerId === customerId
     );
-    if (!reg?.certificateEncryptedBlob) return null;
-    return decryptCertificatePayload(reg.certificateEncryptedBlob);
+    if (!reg) return null;
+    const blob =
+      environment === 'playground'
+        ? reg.playgroundCertificateEncryptedBlob
+        : reg.certificateEncryptedBlob;
+    if (!blob) return null;
+    return decryptCertificatePayload(blob);
   }
 
   createRegister(params: {
@@ -503,9 +539,33 @@ class ServerRepository {
     certificateFileName?: string | null;
     certificateBase64?: string | null;
     certificatePassphrase?: string;
+    productionCertificateFileName?: string | null;
+    productionCertificateBase64?: string | null;
+    productionCertificatePassphrase?: string;
+    playgroundCertificateFileName?: string | null;
+    playgroundCertificateBase64?: string | null;
+    playgroundCertificatePassphrase?: string;
   }): RegisterItem {
     const nowIso = new Date().toISOString();
-    const hasCert = Boolean(params.certificateBase64 && params.certificateFileName);
+    const prodFileName =
+      params.productionCertificateFileName !== undefined
+        ? params.productionCertificateFileName
+        : params.certificateFileName;
+    const prodBase64 =
+      params.productionCertificateBase64 !== undefined
+        ? params.productionCertificateBase64
+        : params.certificateBase64;
+    const prodPass =
+      params.productionCertificatePassphrase !== undefined
+        ? params.productionCertificatePassphrase
+        : (params.certificatePassphrase ?? '');
+    const hasProd = Boolean(prodBase64 && prodFileName);
+
+    const pgFileName = params.playgroundCertificateFileName ?? null;
+    const pgBase64 = params.playgroundCertificateBase64 ?? null;
+    const pgPass = params.playgroundCertificatePassphrase ?? '';
+    const hasPg = Boolean(pgBase64 && pgFileName);
+
     const reg: StoredRegister = {
       id: `reg-${crypto.randomUUID().slice(0, 8)}`,
       customerId: params.customerId,
@@ -514,12 +574,16 @@ class ServerRepository {
       idPokl: params.idPokl.trim() || 'POKL-01',
       bankAccount: normalizeBankAccountInput(params.bankAccount ?? ''),
       bankSwift: normalizeSwiftBic(params.bankSwift),
-      certificateFileName: hasCert ? params.certificateFileName!.trim().slice(0, 180) : null,
-      certificateFingerprint: hasCert ? sha256Hex(params.certificateBase64!) : null,
-      certificateEncryptedBlob: hasCert
-        ? encryptCertificatePayload(params.certificateBase64!, params.certificatePassphrase ?? '')
+      certificateFileName: hasProd ? prodFileName!.trim().slice(0, 180) : null,
+      certificateFingerprint: hasProd ? sha256Hex(prodBase64!) : null,
+      certificateEncryptedBlob: hasProd ? encryptCertificatePayload(prodBase64!, prodPass) : null,
+      certificateUploadedAt: hasProd ? nowIso : null,
+      playgroundCertificateFileName: hasPg ? pgFileName!.trim().slice(0, 180) : null,
+      playgroundCertificateFingerprint: hasPg ? sha256Hex(pgBase64!) : null,
+      playgroundCertificateEncryptedBlob: hasPg
+        ? encryptCertificatePayload(pgBase64!, pgPass)
         : null,
-      certificateUploadedAt: hasCert ? nowIso : null,
+      playgroundCertificateUploadedAt: hasPg ? nowIso : null,
       active: true,
       createdAt: nowIso,
     };
@@ -549,6 +613,14 @@ class ServerRepository {
       certificateBase64?: string | null;
       certificatePassphrase?: string;
       removeCertificate?: boolean;
+      productionCertificateFileName?: string | null;
+      productionCertificateBase64?: string | null;
+      productionCertificatePassphrase?: string;
+      removeProductionCertificate?: boolean;
+      playgroundCertificateFileName?: string | null;
+      playgroundCertificateBase64?: string | null;
+      playgroundCertificatePassphrase?: string;
+      removePlaygroundCertificate?: boolean;
     }
   ): RegisterItem | null {
     const reg = this.state.registers.find(
@@ -563,19 +635,45 @@ class ServerRepository {
     if (patch.bankSwift !== undefined) reg.bankSwift = normalizeSwiftBic(patch.bankSwift);
     if (patch.active !== undefined) reg.active = patch.active;
 
-    if (patch.removeCertificate) {
+    const removeProd = Boolean(patch.removeProductionCertificate ?? patch.removeCertificate);
+    const prodFileName =
+      patch.productionCertificateFileName !== undefined
+        ? patch.productionCertificateFileName
+        : patch.certificateFileName;
+    const prodBase64 =
+      patch.productionCertificateBase64 !== undefined
+        ? patch.productionCertificateBase64
+        : patch.certificateBase64;
+    const prodPass =
+      patch.productionCertificatePassphrase !== undefined
+        ? patch.productionCertificatePassphrase
+        : (patch.certificatePassphrase ?? '');
+
+    if (removeProd) {
       reg.certificateFileName = null;
       reg.certificateFingerprint = null;
       reg.certificateEncryptedBlob = null;
       reg.certificateUploadedAt = null;
-    } else if (patch.certificateBase64 && patch.certificateFileName) {
-      reg.certificateFileName = patch.certificateFileName.trim().slice(0, 180);
-      reg.certificateFingerprint = sha256Hex(patch.certificateBase64);
-      reg.certificateEncryptedBlob = encryptCertificatePayload(
-        patch.certificateBase64,
-        patch.certificatePassphrase ?? ''
-      );
+    } else if (prodBase64 && prodFileName) {
+      reg.certificateFileName = prodFileName.trim().slice(0, 180);
+      reg.certificateFingerprint = sha256Hex(prodBase64);
+      reg.certificateEncryptedBlob = encryptCertificatePayload(prodBase64, prodPass);
       reg.certificateUploadedAt = new Date().toISOString();
+    }
+
+    if (patch.removePlaygroundCertificate) {
+      reg.playgroundCertificateFileName = null;
+      reg.playgroundCertificateFingerprint = null;
+      reg.playgroundCertificateEncryptedBlob = null;
+      reg.playgroundCertificateUploadedAt = null;
+    } else if (patch.playgroundCertificateBase64 && patch.playgroundCertificateFileName) {
+      reg.playgroundCertificateFileName = patch.playgroundCertificateFileName.trim().slice(0, 180);
+      reg.playgroundCertificateFingerprint = sha256Hex(patch.playgroundCertificateBase64);
+      reg.playgroundCertificateEncryptedBlob = encryptCertificatePayload(
+        patch.playgroundCertificateBase64,
+        patch.playgroundCertificatePassphrase ?? ''
+      );
+      reg.playgroundCertificateUploadedAt = new Date().toISOString();
     }
 
     this.saveToDisk();

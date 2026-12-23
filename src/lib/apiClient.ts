@@ -537,9 +537,12 @@ class ApiClient {
     idPokl: string;
     bankAccount?: string;
     bankSwift?: string;
-    certificateFileName?: string | null;
-    certificateBase64?: string | null;
-    certificatePassphrase?: string;
+    productionCertificateFileName?: string | null;
+    productionCertificateBase64?: string | null;
+    productionCertificatePassphrase?: string;
+    playgroundCertificateFileName?: string | null;
+    playgroundCertificateBase64?: string | null;
+    playgroundCertificatePassphrase?: string;
   }): Promise<RegisterItem> {
     const res = await this.request<{ register: RegisterItem }>('/api/registers', {
       method: 'POST',
@@ -557,10 +560,14 @@ class ApiClient {
       bankAccount?: string;
       bankSwift?: string;
       active?: boolean;
-      certificateFileName?: string | null;
-      certificateBase64?: string | null;
-      certificatePassphrase?: string;
-      removeCertificate?: boolean;
+      productionCertificateFileName?: string | null;
+      productionCertificateBase64?: string | null;
+      productionCertificatePassphrase?: string;
+      removeProductionCertificate?: boolean;
+      playgroundCertificateFileName?: string | null;
+      playgroundCertificateBase64?: string | null;
+      playgroundCertificatePassphrase?: string;
+      removePlaygroundCertificate?: boolean;
     }
   ): Promise<RegisterItem> {
     const res = await this.request<{ register: RegisterItem }>(`/api/registers/${id}`, {
@@ -633,9 +640,12 @@ class ApiClient {
       idPokl: string;
       bankAccount?: string;
       bankSwift?: string;
-      certificateFileName?: string | null;
-      certificateBase64?: string | null;
-      certificatePassphrase?: string;
+      productionCertificateFileName?: string | null;
+      productionCertificateBase64?: string | null;
+      productionCertificatePassphrase?: string;
+      playgroundCertificateFileName?: string | null;
+      playgroundCertificateBase64?: string | null;
+      playgroundCertificatePassphrase?: string;
     }
   ): Promise<RegisterItem> {
     const res = await this.request<{ register: RegisterItem }>(
@@ -658,10 +668,14 @@ class ApiClient {
       bankAccount?: string;
       bankSwift?: string;
       active?: boolean;
-      certificateFileName?: string | null;
-      certificateBase64?: string | null;
-      certificatePassphrase?: string;
-      removeCertificate?: boolean;
+      productionCertificateFileName?: string | null;
+      productionCertificateBase64?: string | null;
+      productionCertificatePassphrase?: string;
+      removeProductionCertificate?: boolean;
+      playgroundCertificateFileName?: string | null;
+      playgroundCertificateBase64?: string | null;
+      playgroundCertificatePassphrase?: string;
+      removePlaygroundCertificate?: boolean;
     }
   ): Promise<RegisterItem> {
     const res = await this.request<{ register: RegisterItem }>(
@@ -678,10 +692,16 @@ class ApiClient {
     await this.request(`/api/admin/users/${userId}/registers/${registerId}`, { method: 'DELETE' });
   }
 
-  async testEetConnection(registerId?: string | null): Promise<EetConnectionTestResult> {
+  async testEetConnection(
+    registerId?: string | null,
+    environment?: EetEnvironment
+  ): Promise<EetConnectionTestResult> {
     return this.request<EetConnectionTestResult>('/api/eet/test-connection', {
       method: 'POST',
-      body: JSON.stringify({ registerId: registerId ?? undefined }),
+      body: JSON.stringify({
+        registerId: registerId ?? undefined,
+        environment,
+      }),
     });
   }
 

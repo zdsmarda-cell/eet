@@ -4,6 +4,7 @@ import type {
   CartItem,
   CustomerProfile,
   EetCommunicationOutcomeFilter,
+  EetEnvironment,
   EetEnvironmentFilter,
   EetStatusFilter,
   PaymentMethod,
@@ -137,6 +138,113 @@ function validateOptionalSwiftServer(raw: unknown): { value?: string; error?: st
     };
   }
   return { value: normalized };
+}
+
+interface ParsedDualCertificatesInput {
+  error?: string;
+  productionCertificateFileName?: string;
+  productionCertificateBase64?: string;
+  productionCertificatePassphrase?: string;
+  removeProductionCertificate: boolean;
+  playgroundCertificateFileName?: string;
+  playgroundCertificateBase64?: string;
+  playgroundCertificatePassphrase?: string;
+  removePlaygroundCertificate: boolean;
+}
+
+function parseDualRegisterCertificatesBody(body: Record<string, unknown>): ParsedDualCertificatesInput {
+  const productionCertificateFileName =
+    typeof body.productionCertificateFileName === 'string'
+      ? body.productionCertificateFileName
+      : typeof body.certificateFileName === 'string'
+        ? body.certificateFileName
+        : undefined;
+  const productionCertificateBase64 =
+    typeof body.productionCertificateBase64 === 'string'
+      ? body.productionCertificateBase64
+      : typeof body.certificateBase64 === 'string'
+        ? body.certificateBase64
+        : undefined;
+  const productionCertificatePassphrase =
+    typeof body.productionCertificatePassphrase === 'string'
+      ? body.productionCertificatePassphrase
+      : typeof body.certificatePassphrase === 'string'
+        ? body.certificatePassphrase
+        : undefined;
+  const removeProductionCertificate = Boolean(
+    body.removeProductionCertificate ?? body.removeCertificate
+  );
+
+  const playgroundCertificateFileName =
+    typeof body.playgroundCertificateFileName === 'string'
+      ? body.playgroundCertificateFileName
+      : undefined;
+  const playgroundCertificateBase64 =
+    typeof body.playgroundCertificateBase64 === 'string'
+      ? body.playgroundCertificateBase64
+      : undefined;
+  const playgroundCertificatePassphrase =
+    typeof body.playgroundCertificatePassphrase === 'string'
+      ? body.playgroundCertificatePassphrase
+      : undefined;
+  const removePlaygroundCertificate = Boolean(body.removePlaygroundCertificate);
+
+  if (productionCertificateBase64 && productionCertificateBase64.length > 1_500_000) {
+    return {
+      error: 'Ostrý certifikát je příliš velký (max 1 MB).',
+      removeProductionCertificate: false,
+      removePlaygroundCertificate: false,
+    };
+  }
+  if (productionCertificateBase64 && productionCertificateBase64.length > 0) {
+    try {
+      parseRegisterCertificate(productionCertificateBase64, productionCertificatePassphrase ?? '');
+    } catch (err) {
+      return {
+        error: `Ostrý certifikát: ${
+          err instanceof Error
+            ? err.message
+            : 'Neplatný certifikát nebo nesprávné heslo k certifikátu.'
+        }`,
+        removeProductionCertificate: false,
+        removePlaygroundCertificate: false,
+      };
+    }
+  }
+
+  if (playgroundCertificateBase64 && playgroundCertificateBase64.length > 1_500_000) {
+    return {
+      error: 'Testovací certifikát je příliš velký (max 1 MB).',
+      removeProductionCertificate: false,
+      removePlaygroundCertificate: false,
+    };
+  }
+  if (playgroundCertificateBase64 && playgroundCertificateBase64.length > 0) {
+    try {
+      parseRegisterCertificate(playgroundCertificateBase64, playgroundCertificatePassphrase ?? '');
+    } catch (err) {
+      return {
+        error: `Testovací certifikát: ${
+          err instanceof Error
+            ? err.message
+            : 'Neplatný certifikát nebo nesprávné heslo k certifikátu.'
+        }`,
+        removeProductionCertificate: false,
+        removePlaygroundCertificate: false,
+      };
+    }
+  }
+
+  return {
+    productionCertificateFileName,
+    productionCertificateBase64,
+    productionCertificatePassphrase,
+    removeProductionCertificate,
+    playgroundCertificateFileName,
+    playgroundCertificateBase64,
+    playgroundCertificatePassphrase,
+    removePlaygroundCertificate,
+  };
 }
 
 function isDuplicateKeyError(err: unknown): boolean {
@@ -657,12 +765,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const idPokl = typeof req.body?.idPokl === 'string' ? req.body.idPokl.trim() : 'POKL-01';
       const bankCheck = validateOptionalBankAccountServer(req.body?.bankAccount);
       const swiftCheck = validateOptionalSwiftServer(req.body?.bankSwift);
-      const certificateFileName =
-        typeof req.body?.certificateFileName === 'string' ? req.body.certificateFileName : null;
-      const certificateBase64 =
-        typeof req.body?.certificateBase64 === 'string' ? req.body.certificateBase64 : null;
-      const certificatePassphrase =
-        typeof req.body?.certificatePassphrase === 'string' ? req.body.certificatePassphrase : '';
+      const certsCheck = parseDualRegisterCertificatesBody(req.body ?? {});
 
       if (!name || name.length > 160) {
         res.status(400).json({ error: 'Zadejte název pokladny.' });
@@ -676,22 +779,9 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         res.status(400).json({ error: swiftCheck.error });
         return;
       }
-      if (certificateBase64 && certificateBase64.length > 1_500_000) {
-        res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
+      if (certsCheck.error) {
+        res.status(400).json({ error: certsCheck.error });
         return;
-      }
-      if (certificateBase64) {
-        try {
-          parseRegisterCertificate(certificateBase64, certificatePassphrase);
-        } catch (err) {
-          res.status(400).json({
-            error:
-              err instanceof Error
-                ? err.message
-                : 'Neplatný certifikát nebo nesprávné heslo k certifikátu.',
-          });
-          return;
-        }
       }
 
       const register = await store.createRegister({
@@ -701,9 +791,12 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         idPokl,
         bankAccount: bankCheck.value ?? '',
         bankSwift: swiftCheck.value ?? '',
-        certificateFileName,
-        certificateBase64,
-        certificatePassphrase,
+        productionCertificateFileName: certsCheck.productionCertificateFileName ?? null,
+        productionCertificateBase64: certsCheck.productionCertificateBase64 ?? null,
+        productionCertificatePassphrase: certsCheck.productionCertificatePassphrase ?? '',
+        playgroundCertificateFileName: certsCheck.playgroundCertificateFileName ?? null,
+        playgroundCertificateBase64: certsCheck.playgroundCertificateBase64 ?? null,
+        playgroundCertificatePassphrase: certsCheck.playgroundCertificatePassphrase ?? '',
       });
       res.status(201).json({ register });
     })
@@ -727,25 +820,10 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         res.status(400).json({ error: swiftCheck.error });
         return;
       }
-      if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 1_500_000) {
-        res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
+      const certsCheck = parseDualRegisterCertificatesBody(body);
+      if (certsCheck.error) {
+        res.status(400).json({ error: certsCheck.error });
         return;
-      }
-      if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 0) {
-        try {
-          parseRegisterCertificate(
-            body.certificateBase64,
-            typeof body.certificatePassphrase === 'string' ? body.certificatePassphrase : ''
-          );
-        } catch (err) {
-          res.status(400).json({
-            error:
-              err instanceof Error
-                ? err.message
-                : 'Neplatný certifikát nebo nesprávné heslo k certifikátu.',
-          });
-          return;
-        }
       }
 
       const updated = await store.updateRegister(targetId, registerId, {
@@ -755,13 +833,14 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         bankAccount: bankCheck.value,
         bankSwift: swiftCheck.value,
         active: typeof body.active === 'boolean' ? body.active : undefined,
-        certificateFileName:
-          typeof body.certificateFileName === 'string' ? body.certificateFileName : undefined,
-        certificateBase64:
-          typeof body.certificateBase64 === 'string' ? body.certificateBase64 : undefined,
-        certificatePassphrase:
-          typeof body.certificatePassphrase === 'string' ? body.certificatePassphrase : undefined,
-        removeCertificate: Boolean(body.removeCertificate),
+        productionCertificateFileName: certsCheck.productionCertificateFileName,
+        productionCertificateBase64: certsCheck.productionCertificateBase64,
+        productionCertificatePassphrase: certsCheck.productionCertificatePassphrase,
+        removeProductionCertificate: certsCheck.removeProductionCertificate,
+        playgroundCertificateFileName: certsCheck.playgroundCertificateFileName,
+        playgroundCertificateBase64: certsCheck.playgroundCertificateBase64,
+        playgroundCertificatePassphrase: certsCheck.playgroundCertificatePassphrase,
+        removePlaygroundCertificate: certsCheck.removePlaygroundCertificate,
       });
 
       if (!updated) {
@@ -806,12 +885,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const idPokl = typeof req.body?.idPokl === 'string' ? req.body.idPokl.trim() : 'POKL-01';
       const bankCheck = validateOptionalBankAccountServer(req.body?.bankAccount);
       const swiftCheck = validateOptionalSwiftServer(req.body?.bankSwift);
-      const certificateFileName =
-        typeof req.body?.certificateFileName === 'string' ? req.body.certificateFileName : null;
-      const certificateBase64 =
-        typeof req.body?.certificateBase64 === 'string' ? req.body.certificateBase64 : null;
-      const certificatePassphrase =
-        typeof req.body?.certificatePassphrase === 'string' ? req.body.certificatePassphrase : '';
+      const certsCheck = parseDualRegisterCertificatesBody(req.body ?? {});
 
       if (!name || name.length > 160) {
         res.status(400).json({ error: 'Zadejte název pokladny.' });
@@ -825,22 +899,9 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         res.status(400).json({ error: swiftCheck.error });
         return;
       }
-      if (certificateBase64 && certificateBase64.length > 1_500_000) {
-        res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
+      if (certsCheck.error) {
+        res.status(400).json({ error: certsCheck.error });
         return;
-      }
-      if (certificateBase64) {
-        try {
-          parseRegisterCertificate(certificateBase64, certificatePassphrase);
-        } catch (err) {
-          res.status(400).json({
-            error:
-              err instanceof Error
-                ? err.message
-                : 'Neplatný certifikát nebo nesprávné heslo k certifikátu.',
-          });
-          return;
-        }
       }
 
       const register = await store.createRegister({
@@ -850,9 +911,12 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         idPokl,
         bankAccount: bankCheck.value ?? '',
         bankSwift: swiftCheck.value ?? '',
-        certificateFileName,
-        certificateBase64,
-        certificatePassphrase,
+        productionCertificateFileName: certsCheck.productionCertificateFileName ?? null,
+        productionCertificateBase64: certsCheck.productionCertificateBase64 ?? null,
+        productionCertificatePassphrase: certsCheck.productionCertificatePassphrase ?? '',
+        playgroundCertificateFileName: certsCheck.playgroundCertificateFileName ?? null,
+        playgroundCertificateBase64: certsCheck.playgroundCertificateBase64 ?? null,
+        playgroundCertificatePassphrase: certsCheck.playgroundCertificatePassphrase ?? '',
       });
       res.status(201).json({ register });
     })
@@ -873,25 +937,10 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         res.status(400).json({ error: swiftCheck.error });
         return;
       }
-      if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 1_500_000) {
-        res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
+      const certsCheck = parseDualRegisterCertificatesBody(body);
+      if (certsCheck.error) {
+        res.status(400).json({ error: certsCheck.error });
         return;
-      }
-      if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 0) {
-        try {
-          parseRegisterCertificate(
-            body.certificateBase64,
-            typeof body.certificatePassphrase === 'string' ? body.certificatePassphrase : ''
-          );
-        } catch (err) {
-          res.status(400).json({
-            error:
-              err instanceof Error
-                ? err.message
-                : 'Neplatný certifikát nebo nesprávné heslo k certifikátu.',
-          });
-          return;
-        }
       }
 
       const updated = await store.updateRegister(req.customerId!, String(req.params.id), {
@@ -901,13 +950,14 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         bankAccount: bankCheck.value,
         bankSwift: swiftCheck.value,
         active: typeof body.active === 'boolean' ? body.active : undefined,
-        certificateFileName:
-          typeof body.certificateFileName === 'string' ? body.certificateFileName : undefined,
-        certificateBase64:
-          typeof body.certificateBase64 === 'string' ? body.certificateBase64 : undefined,
-        certificatePassphrase:
-          typeof body.certificatePassphrase === 'string' ? body.certificatePassphrase : undefined,
-        removeCertificate: Boolean(body.removeCertificate),
+        productionCertificateFileName: certsCheck.productionCertificateFileName,
+        productionCertificateBase64: certsCheck.productionCertificateBase64,
+        productionCertificatePassphrase: certsCheck.productionCertificatePassphrase,
+        removeProductionCertificate: certsCheck.removeProductionCertificate,
+        playgroundCertificateFileName: certsCheck.playgroundCertificateFileName,
+        playgroundCertificateBase64: certsCheck.playgroundCertificateBase64,
+        playgroundCertificatePassphrase: certsCheck.playgroundCertificatePassphrase,
+        removePlaygroundCertificate: certsCheck.removePlaygroundCertificate,
       });
 
       if (!updated) {
@@ -943,12 +993,21 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       }
       const requestedRegisterId =
         typeof req.body?.registerId === 'string' ? req.body.registerId : customer.activeRegisterId;
+      const targetEnv: EetEnvironment =
+        req.body?.environment === 'production' || req.body?.environment === 'playground'
+          ? req.body.environment
+          : customer.eetEnvironment;
       const register = await store.getRegisterForSale(customer.id, requestedRegisterId);
-      const certificateSecret = await store.getRegisterCertificateSecret(customer.id, register.id);
+      const certificateSecret = await store.getRegisterCertificateSecret(
+        customer.id,
+        register.id,
+        targetEnv
+      );
       const result = await testEetConnection({
         customer,
         register,
         certificateSecret,
+        environmentOverride: targetEnv,
       });
       res.json(result);
     })
@@ -1265,7 +1324,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         return;
       }
 
-      const certificateSecret = await store.getRegisterCertificateSecret(customer.id, register.id);
+      const certificateSecret = await store.getRegisterCertificateSecret(
+        customer.id,
+        register.id,
+        customer.eetEnvironment
+      );
 
       const eet = await processServerEetSubmission({
         customer,
@@ -1602,7 +1665,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       }
 
       const register = await store.getRegisterForSale(customer.id, existing.registerId);
-      const certificateSecret = await store.getRegisterCertificateSecret(customer.id, register.id);
+      const certificateSecret = await store.getRegisterCertificateSecret(
+        customer.id,
+        register.id,
+        existing.eet.environment
+      );
       const updatedEet = await processServerEetSubmission({
         customer,
         register,
@@ -1654,7 +1721,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         }
 
         const register = await store.getRegisterForSale(customer.id, r.registerId);
-        const certificateSecret = await store.getRegisterCertificateSecret(customer.id, register.id);
+        const certificateSecret = await store.getRegisterCertificateSecret(
+          customer.id,
+          register.id,
+          r.eet.environment
+        );
         const updatedEet = await processServerEetSubmission({
           customer,
           register,
@@ -1726,7 +1797,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const negTotal = original.totalAmount === null ? null : -Math.abs(original.totalAmount);
       const vatBreakdown = calculateVatBreakdownServer(negItems, customer.isVatPayer);
 
-      const certificateSecret = await store.getRegisterCertificateSecret(customer.id, register.id);
+      const certificateSecret = await store.getRegisterCertificateSecret(
+        customer.id,
+        register.id,
+        original.eet.environment
+      );
 
       const eet = await processServerEetSubmission({
         customer,
@@ -1738,6 +1813,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         vatBreakdown,
         eetRequested: true,
         firstSubmission: true,
+        environmentOverride: original.eet.environment,
       });
 
       let variableSymbol = await store.generateUniqueVariableSymbol(customer.id, createdAt);

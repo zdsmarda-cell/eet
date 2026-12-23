@@ -64,7 +64,8 @@ export interface DataStore {
   getRegisterForSale(customerId: string, requestedRegisterId?: string | null): Promise<RegisterItem>;
   getRegisterCertificateSecret(
     customerId: string,
-    registerId: string
+    registerId: string,
+    environment?: EetEnvironment
   ): Promise<StoredCertificateSecret | null>;
   createRegister(params: {
     customerId: string;
@@ -76,6 +77,12 @@ export interface DataStore {
     certificateFileName?: string | null;
     certificateBase64?: string | null;
     certificatePassphrase?: string;
+    productionCertificateFileName?: string | null;
+    productionCertificateBase64?: string | null;
+    productionCertificatePassphrase?: string;
+    playgroundCertificateFileName?: string | null;
+    playgroundCertificateBase64?: string | null;
+    playgroundCertificatePassphrase?: string;
   }): Promise<RegisterItem>;
   updateRegister(
     customerId: string,
@@ -91,6 +98,14 @@ export interface DataStore {
       certificateBase64?: string | null;
       certificatePassphrase?: string;
       removeCertificate?: boolean;
+      productionCertificateFileName?: string | null;
+      productionCertificateBase64?: string | null;
+      productionCertificatePassphrase?: string;
+      removeProductionCertificate?: boolean;
+      playgroundCertificateFileName?: string | null;
+      playgroundCertificateBase64?: string | null;
+      playgroundCertificatePassphrase?: string;
+      removePlaygroundCertificate?: boolean;
     }
   ): Promise<RegisterItem | null>;
   deleteRegister(customerId: string, registerId: string): Promise<boolean>;
@@ -210,8 +225,8 @@ const localJsonStore: DataStore = {
   listRegisters: async (customerId) => localRepo.listRegisters(customerId),
   getRegisterForSale: async (customerId, requestedRegisterId) =>
     localRepo.getRegisterForSale(customerId, requestedRegisterId),
-  getRegisterCertificateSecret: async (customerId, registerId) =>
-    localRepo.getRegisterCertificateSecret(customerId, registerId),
+  getRegisterCertificateSecret: async (customerId, registerId, environment) =>
+    localRepo.getRegisterCertificateSecret(customerId, registerId, environment),
   createRegister: async (params) => localRepo.createRegister(params),
   updateRegister: async (customerId, registerId, patch) =>
     localRepo.updateRegister(customerId, registerId, patch),
