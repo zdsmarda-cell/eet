@@ -15,6 +15,7 @@ import type {
   AuthSession,
   CartItem,
   CustomerProfile,
+  DeviceWifiPrinterMode,
   PaymentMethod,
   ReceiptDetail,
   ReceiptFilters,
@@ -84,11 +85,12 @@ export default function App() {
   const [selectedReceipt, setSelectedReceipt] = useState<ReceiptDetail | null>(null);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
   const [printerLastError, setPrinterLastError] = useState<string | null>(null);
+  const [devicePrinterRevision, setDevicePrinterRevision] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
   const printerState = useMemo(
     () => deriveWifiPrinterState(customer, printerLastError),
-    [customer, printerLastError]
+    [customer, printerLastError, devicePrinterRevision]
   );
 
   const showToast = useCallback((message: string) => {
@@ -301,8 +303,16 @@ export default function App() {
       wifiPrinterMode: WifiPrinterMode;
       wifiPrinterHost: string;
       wifiPrinterPort: number;
+      deviceMode: DeviceWifiPrinterMode;
+      bridgeUrl: string;
     }) => {
-      await handleSaveSettings(patch);
+      setPrinterLastError(null);
+      setDevicePrinterRevision((r) => r + 1);
+      await handleSaveSettings({
+        wifiPrinterMode: patch.wifiPrinterMode,
+        wifiPrinterHost: patch.wifiPrinterHost,
+        wifiPrinterPort: patch.wifiPrinterPort,
+      });
     },
     [handleSaveSettings]
   );
@@ -685,13 +695,17 @@ export default function App() {
             >
               <Wifi className="h-3.5 w-3.5 shrink-0" />
               <span>
-                {printerState.mode === 'tcp' && printerState.host
-                  ? `WiFi ${printerState.host}`
-                  : printerState.status === 'virtual'
-                    ? 'Virtuální WiFi'
-                    : isPrinterReady
-                      ? 'WiFi tiskárna'
-                      : 'Nastavit WiFi'}
+                {printerState.effectiveMode === 'bridge' && printerState.host
+                  ? `Můstek ${printerState.host}`
+                  : printerState.effectiveMode === 'rawbt'
+                    ? 'RawBT (tichý)'
+                    : printerState.effectiveMode === 'tcp' && printerState.host
+                      ? `WiFi ${printerState.host}`
+                      : printerState.status === 'virtual'
+                        ? 'Virtuální WiFi'
+                        : isPrinterReady
+                          ? 'WiFi tiskárna'
+                          : 'Nastavit WiFi'}
               </span>
             </button>
           </div>

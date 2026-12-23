@@ -30,7 +30,7 @@ function isCombinedDevOrPreviewHost(hostname: string, port: string): boolean {
 }
 
 function resolveApiBaseUrl(): string {
-  const env = import.meta.env as Record<string, string | boolean | undefined>;
+  const env = (import.meta.env ?? {}) as Record<string, string | boolean | undefined>;
   const explicit = String(env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
   if (explicit) return explicit;
 

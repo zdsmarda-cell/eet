@@ -1,9 +1,13 @@
 import QRCode from 'qrcode';
 import type {
+  ClientPlatform,
   CustomerProfile,
+  DeviceWifiPrinterMode,
   DiacriticsMode,
+  EffectiveWifiPrinterMode,
   PrinterConnectionState,
   ReceiptDetail,
+  WifiPrinterMode,
 } from '../types';
 import { apiClient } from './apiClient';
 import {
@@ -14,6 +18,194 @@ import {
   stripCzechDiacritics,
 } from './format';
 import { localizeErrorMessage } from './validation';
+
+const DEVICE_PRINTER_STORAGE_KEY = 'trhkasa_device_printer_v1';
+export const DEFAULT_LOCAL_BRIDGE_URL = 'http://127.0.0.1:19100';
+
+const CP852_MAP: Record<string, number> = {
+  Á: 0xb5,
+  á: 0xa0,
+  Č: 0xac,
+  č: 0x9f,
+  Ď: 0xd2,
+  ď: 0xd4,
+  É: 0x90,
+  é: 0x82,
+  Ě: 0xb7,
+  ě: 0xd8,
+  Í: 0xd6,
+  í: 0xa1,
+  Ň: 0xd5,
+  ň: 0xe5,
+  Ó: 0xe0,
+  ó: 0xa2,
+  Ř: 0xfc,
+  ř: 0xfd,
+  Š: 0xe6,
+  š: 0xe7,
+  Ť: 0x9b,
+  ť: 0x9c,
+  Ú: 0xe9,
+  ú: 0xa3,
+  Ů: 0xde,
+  ů: 0x85,
+  Ý: 0xed,
+  ý: 0xec,
+  Ž: 0xa6,
+  ž: 0xa7,
+};
+
+export interface ClientPlatformInfo {
+  platform: ClientPlatform;
+  label: string;
+  shortLabel: string;
+  autoHint: string;
+}
+
+export function detectClientPlatform(): ClientPlatformInfo {
+  if (typeof navigator === 'undefined') {
+    return {
+      platform: 'desktop',
+      label: 'PC (Windows / macOS / Linux)',
+      shortLabel: 'PC',
+      autoHint: 'Tichý tisk přes Lokální tiskový můstek na IP:9100 (bez potvrzovacího okna)',
+    };
+  }
+  const ua = navigator.userAgent || '';
+  const navPlatform = (navigator.platform || '').toLowerCase();
+  const maxTouch = typeof navigator.maxTouchPoints === 'number' ? navigator.maxTouchPoints : 0;
+
+  if (/android/i.test(ua)) {
+    return {
+      platform: 'android',
+      label: 'Android (mobil / tablet)',
+      shortLabel: 'Android',
+      autoHint: 'Tichý tisk přes aplikaci RawBT přímo po lokální Wi-Fi (bez okna prohlížeče)',
+    };
+  }
+  if (/iphone|ipad|ipod/i.test(ua) || (navPlatform === 'macintel' && maxTouch > 1)) {
+    return {
+      platform: 'ios',
+      label: 'iOS / iPadOS (iPhone / iPad)',
+      shortLabel: 'iOS',
+      autoHint: 'AirPrint, nebo lokální síťový tiskový můstek (pokud zadáte jeho IP v LAN)',
+    };
+  }
+  return {
+    platform: 'desktop',
+    label: 'PC (Windows / macOS / Linux)',
+    shortLabel: 'PC',
+    autoHint: 'Tichý tisk přes Lokální tiskový můstek na IP:9100 (bez potvrzovacího okna)',
+  };
+}
+
+export interface DevicePrinterConfig {
+  mode: DeviceWifiPrinterMode;
+  bridgeUrl: string;
+  configured: boolean;
+}
+
+const VALID_DEVICE_MODES = new Set<DeviceWifiPrinterMode>([
+  'auto',
+  'bridge',
+  'rawbt',
+  'tcp',
+  'browser',
+  'virtual',
+]);
+
+export function normalizeBridgeUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  return trimmed || DEFAULT_LOCAL_BRIDGE_URL;
+}
+
+export function isLoopbackBridgeUrl(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  return (
+    lower.startsWith('http://127.0.0.1') ||
+    lower.startsWith('http://localhost') ||
+    lower.startsWith('https://127.0.0.1') ||
+    lower.startsWith('https://localhost')
+  );
+}
+
+export function getDevicePrinterConfig(): DevicePrinterConfig {
+  if (typeof window === 'undefined') {
+    return { mode: 'auto', bridgeUrl: DEFAULT_LOCAL_BRIDGE_URL, configured: false };
+  }
+  try {
+    const raw = window.localStorage.getItem(DEVICE_PRINTER_STORAGE_KEY);
+    if (!raw) {
+      return { mode: 'auto', bridgeUrl: DEFAULT_LOCAL_BRIDGE_URL, configured: false };
+    }
+    const parsed = JSON.parse(raw) as Partial<DevicePrinterConfig>;
+    const mode: DeviceWifiPrinterMode =
+      parsed.mode && VALID_DEVICE_MODES.has(parsed.mode) ? parsed.mode : 'auto';
+    const bridgeUrl =
+      typeof parsed.bridgeUrl === 'string' && parsed.bridgeUrl.trim()
+        ? normalizeBridgeUrl(parsed.bridgeUrl)
+        : DEFAULT_LOCAL_BRIDGE_URL;
+    return { mode, bridgeUrl, configured: true };
+  } catch {
+    return { mode: 'auto', bridgeUrl: DEFAULT_LOCAL_BRIDGE_URL, configured: false };
+  }
+}
+
+export function saveDevicePrinterConfig(cfg: {
+  mode: DeviceWifiPrinterMode;
+  bridgeUrl: string;
+}): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      DEVICE_PRINTER_STORAGE_KEY,
+      JSON.stringify({
+        mode: VALID_DEVICE_MODES.has(cfg.mode) ? cfg.mode : 'auto',
+        bridgeUrl: normalizeBridgeUrl(cfg.bridgeUrl),
+      })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function resolveEffectivePrinterMode(params: {
+  deviceMode: DeviceWifiPrinterMode;
+  configuredOnDevice: boolean;
+  platform: ClientPlatform;
+  host: string;
+  bridgeUrl: string;
+  accountMode: WifiPrinterMode;
+}): EffectiveWifiPrinterMode {
+  const { deviceMode, configuredOnDevice, platform, host, bridgeUrl, accountMode } = params;
+
+  if (!configuredOnDevice) {
+    if (accountMode === 'virtual') return 'virtual';
+    if (accountMode === 'tcp') return 'tcp';
+    return 'browser';
+  }
+
+  if (deviceMode !== 'auto') {
+    return deviceMode;
+  }
+
+  if (platform === 'android') {
+    return 'rawbt';
+  }
+  if (platform === 'desktop') {
+    return host.trim() ? 'bridge' : 'browser';
+  }
+  // iOS / iPadOS: use LAN print bridge if user explicitly configured a non-loopback LAN bridge URL; otherwise AirPrint
+  if (host.trim() && bridgeUrl.trim() && !isLoopbackBridgeUrl(bridgeUrl)) {
+    return 'bridge';
+  }
+  return 'browser';
+}
+
+export function toAccountPrinterMode(mode: DeviceWifiPrinterMode): WifiPrinterMode {
+  if (mode === 'tcp' || mode === 'virtual') return mode;
+  return 'browser';
+}
 
 export class EscPosBuilder {
   private chunks: number[] = [];
@@ -52,6 +244,21 @@ export class EscPosBuilder {
   private encodeText(text: string): number[] {
     if (this.diacriticsMode === 'utf8') {
       return Array.from(new TextEncoder().encode(text));
+    }
+    if (this.diacriticsMode === 'cp852') {
+      const bytes: number[] = [];
+      for (const ch of text) {
+        const mapped = CP852_MAP[ch];
+        if (mapped !== undefined) {
+          bytes.push(mapped);
+        } else {
+          const clean = stripCzechDiacritics(ch);
+          for (let i = 0; i < clean.length; i++) {
+            bytes.push(clean.charCodeAt(i) & 0x7f);
+          }
+        }
+      }
+      return bytes;
     }
     const clean = stripCzechDiacritics(text);
     const bytes: number[] = [];
@@ -273,6 +480,38 @@ export function buildDailyReportEscPos(params: {
   return b.build();
 }
 
+export function buildTestSlipEscPos(
+  customer: CustomerProfile,
+  host: string,
+  port: number,
+  channelLabel: string
+): Uint8Array {
+  const b = new EscPosBuilder(customer.paperWidth, customer.diacriticsMode);
+  b.init()
+    .align('center')
+    .bold(true)
+    .doubleHeight(true)
+    .line('TRHKASA - TEST TISKU')
+    .doubleHeight(false)
+    .bold(false)
+    .line(customer.stallName)
+    .divider('=')
+    .align('left')
+    .line(`Rezim: ${channelLabel}`);
+  if (host.trim()) {
+    b.line(`Tiskarna: ${host.trim()}:${port}`);
+  }
+  b.line(`Sirka papiru: ${customer.paperWidth} mm`)
+    .line(`Cas: ${formatDateTimeCs(new Date().toISOString())}`)
+    .divider('=')
+    .qrCode(`TRHKASA|WIFI-TEST|${Date.now()}`, 5)
+    .align('center')
+    .line('WiFi tiskarna je pripravena.')
+    .feed(4)
+    .cut();
+  return b.build();
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {
@@ -281,14 +520,269 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+export function printEscPosViaRawBt(bytes: Uint8Array): { ok: boolean; message: string } {
+  const b64 = bytesToBase64(bytes);
+  const link = document.createElement('a');
+  link.href = `rawbt:base64,${b64}`;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  window.setTimeout(() => {
+    link.remove();
+  }, 1500);
+  return {
+    ok: true,
+    message: `Odesláno na pozadí do Android RawBT (${bytes.length} B).`,
+  };
+}
+
+export async function checkLocalPrintBridgeHealth(
+  bridgeUrl: string
+): Promise<{ ok: boolean; message: string }> {
+  const cleanUrl = normalizeBridgeUrl(bridgeUrl);
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2000);
+    const res = await fetch(`${cleanUrl}/health`, {
+      method: 'GET',
+      signal: controller.signal,
+    }).finally(() => window.clearTimeout(timer));
+    if (!res.ok) {
+      return { ok: false, message: `Lokální můstek vrátil chybu (${res.status}).` };
+    }
+    return { ok: true, message: `Lokální tiskový můstek běží (${cleanUrl}).` };
+  } catch {
+    return {
+      ok: false,
+      message: `Lokální tiskový můstek na ${cleanUrl} neběží.`,
+    };
+  }
+}
+
+export async function printEscPosViaLocalBridge(params: {
+  bridgeUrl: string;
+  host: string;
+  port: number;
+  bytes: Uint8Array;
+}): Promise<{ ok: boolean; message: string }> {
+  const cleanUrl = normalizeBridgeUrl(params.bridgeUrl);
+  const host = params.host.trim();
+  const port = Number.isFinite(params.port) && params.port >= 1 && params.port <= 65535
+    ? Math.round(params.port)
+    : 9100;
+
+  if (!host) {
+    return {
+      ok: false,
+      message: 'Zadejte IP adresu WiFi tiskárny (např. 192.168.1.50).',
+    };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 7000);
+    const res = await fetch(`${cleanUrl}/print`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        host,
+        port,
+        payloadBase64: bytesToBase64(params.bytes),
+      }),
+      signal: controller.signal,
+    }).finally(() => window.clearTimeout(timer));
+
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      message?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return {
+        ok: false,
+        message:
+          data.error ||
+          data.message ||
+          `Lokální tiskový můstek vrátil chybu (${res.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      message:
+        data.message ||
+        `Vytištěno na pozadí přes lokální můstek → ${host}:${port} (${params.bytes.length} B).`,
+    };
+  } catch (err) {
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+    return {
+      ok: false,
+      message: isAbort
+        ? `Lokální tiskový můstek (${cleanUrl}) neodpověděl včas.`
+        : `Lokální tiskový můstek (${cleanUrl}) neběží. Stáhněte soubor trhkasa-print-bridge.mjs a spusťte jej příkazem „node trhkasa-print-bridge.mjs“.`,
+    };
+  }
+}
+
+export function getLocalPrintBridgeScriptContent(): string {
+  return `#!/usr/bin/env node
+/**
+ * TrhKasa — Lokální tiskový můstek (HTTP -> RAW TCP/IP port 9100)
+ * Umožňuje tichý tisk na pozadí z cloudové webové aplikace/PWA přímo na vaši lokální Wi-Fi tiskárnu.
+ *
+ * Spuštění (vyžaduje Node.js 18+):
+ *   node trhkasa-print-bridge.mjs
+ *
+ * Volitelné proměnné prostředí:
+ *   BRIDGE_HOST=127.0.0.1   (pro přístup jen z tohoto PC; pro sdílení v LAN použijte 0.0.0.0)
+ *   BRIDGE_PORT=19100
+ */
+import http from 'node:http';
+import net from 'node:net';
+
+const BRIDGE_HOST = process.env.BRIDGE_HOST || '127.0.0.1';
+const BRIDGE_PORT = Number(process.env.BRIDGE_PORT || 19100);
+const PRINTER_TIMEOUT_MS = 6000;
+
+function setCorsHeaders(req, res) {
+  const origin = req.headers.origin || '*';
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Private-Network', 'true');
+}
+
+function sendJson(req, res, statusCode, body) {
+  setCorsHeaders(req, res);
+  res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(body));
+}
+
+function sendTcpEscPos(host, port, payload) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    const socket = new net.Socket();
+    socket.setTimeout(PRINTER_TIMEOUT_MS);
+
+    socket.on('timeout', () => {
+      socket.destroy();
+      finish({ ok: false, error: \`Tiskárna \${host}:\${port} neodpověděla do \${PRINTER_TIMEOUT_MS / 1000} s.\` });
+    });
+
+    socket.on('error', (err) => {
+      socket.destroy();
+      finish({ ok: false, error: \`Chyba spojení s \${host}:\${port}: \${err.message}\` });
+    });
+
+    socket.connect(port, host, () => {
+      socket.write(payload, (writeErr) => {
+        if (writeErr) {
+          socket.destroy();
+          finish({ ok: false, error: \`Chyba zápisu: \${writeErr.message}\` });
+          return;
+        }
+        socket.setTimeout(0);
+        socket.end(() => {
+          finish({ ok: true, bytesSent: payload.length });
+        });
+      });
+    });
+  });
+}
+
+const server = http.createServer((req, res) => {
+  if (req.method === 'OPTIONS') {
+    setCorsHeaders(req, res);
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
+  if (req.method === 'GET' && req.url === '/health') {
+    sendJson(req, res, 200, { ok: true, service: 'trhkasa-print-bridge', version: '1.0' });
+    return;
+  }
+
+  if (req.method === 'POST' && req.url === '/print') {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 200_000) req.destroy();
+    });
+    req.on('end', async () => {
+      try {
+        const body = JSON.parse(raw || '{}');
+        const host = typeof body.host === 'string' ? body.host.trim() : '';
+        const port = Math.round(Number(body.port || 9100));
+        const b64 = typeof body.payloadBase64 === 'string' ? body.payloadBase64.trim() : '';
+
+        if (!host || !/^[a-zA-Z0-9.-]+$/.test(host)) {
+          sendJson(req, res, 400, { ok: false, error: 'Neplatná IP adresa tiskárny.' });
+          return;
+        }
+        if (!Number.isFinite(port) || port < 1 || port > 65535) {
+          sendJson(req, res, 400, { ok: false, error: 'Neplatný port tiskárny.' });
+          return;
+        }
+        const payload = Buffer.from(b64, 'base64');
+        if (payload.length === 0 || payload.length > 65_536) {
+          sendJson(req, res, 400, { ok: false, error: 'Neplatná tisková data.' });
+          return;
+        }
+
+        const result = await sendTcpEscPos(host, port, payload);
+        if (!result.ok) {
+          console.error('[TrhKasa Bridge] Chyba:', result.error);
+          sendJson(req, res, 502, { ok: false, error: result.error });
+          return;
+        }
+        console.log(\`[TrhKasa Bridge] Vytištěno \${result.bytesSent} B -> \${host}:\${port}\`);
+        sendJson(req, res, 200, {
+          ok: true,
+          bytesSent: result.bytesSent,
+          message: \`Vytištěno na pozadí (\${host}:\${port} · \${result.bytesSent} B).\`,
+        });
+      } catch (err) {
+        sendJson(req, res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Neplatný požadavek.',
+        });
+      }
+    });
+    return;
+  }
+
+  sendJson(req, res, 404, { ok: false, error: 'Endpoint nenalezen.' });
+});
+
+server.listen(BRIDGE_PORT, BRIDGE_HOST, () => {
+  console.log(\`[TrhKasa Bridge] Lokální tiskový můstek běží na http://\${BRIDGE_HOST}:\${BRIDGE_PORT}\`);
+  console.log('[TrhKasa Bridge] Připraven přeposílat ESC/POS tisk na lokální Wi-Fi tiskárny (port 9100).');
+});
+`;
+}
+
 export function deriveWifiPrinterState(
   customer: CustomerProfile | null,
   lastError: string | null = null
 ): PrinterConnectionState {
+  const platformInfo = detectClientPlatform();
+  const deviceCfg = getDevicePrinterConfig();
+
   if (!customer) {
     return {
       status: 'disconnected',
       mode: 'browser',
+      deviceMode: deviceCfg.mode,
+      effectiveMode: 'browser',
+      platform: platformInfo.platform,
+      bridgeUrl: deviceCfg.bridgeUrl,
       host: '',
       port: 9100,
       deviceName: null,
@@ -296,50 +790,82 @@ export function deriveWifiPrinterState(
     };
   }
 
-  const mode = customer.wifiPrinterMode || 'browser';
+  const accountMode = customer.wifiPrinterMode || 'browser';
   const host = customer.wifiPrinterHost || '';
   const port = customer.wifiPrinterPort || 9100;
+  const effectiveMode = resolveEffectivePrinterMode({
+    deviceMode: deviceCfg.mode,
+    configuredOnDevice: deviceCfg.configured,
+    platform: platformInfo.platform,
+    host,
+    bridgeUrl: deviceCfg.bridgeUrl,
+    accountMode,
+  });
 
-  if (mode === 'virtual') {
+  const base = {
+    mode: accountMode,
+    deviceMode: deviceCfg.configured ? deviceCfg.mode : accountMode,
+    effectiveMode,
+    platform: platformInfo.platform,
+    bridgeUrl: deviceCfg.bridgeUrl,
+    host: host.trim(),
+    port,
+    lastError,
+  };
+
+  if (effectiveMode === 'virtual') {
     return {
+      ...base,
       status: 'virtual',
-      mode,
-      host,
-      port,
       deviceName: `Virtuální WiFi (${customer.paperWidth} mm)`,
-      lastError,
     };
   }
 
-  if (mode === 'tcp') {
+  if (effectiveMode === 'rawbt') {
+    return {
+      ...base,
+      status: lastError ? 'error' : 'connected',
+      deviceName: `Android RawBT (${customer.paperWidth} mm)`,
+    };
+  }
+
+  if (effectiveMode === 'bridge') {
     if (!host.trim()) {
       return {
+        ...base,
         status: 'disconnected',
-        mode,
-        host: '',
-        port,
         deviceName: null,
         lastError: lastError ?? 'Není zadána IP adresa WiFi tiskárny.',
       };
     }
     return {
+      ...base,
       status: lastError ? 'error' : 'connected',
-      mode,
-      host: host.trim(),
-      port,
-      deviceName: `WiFi ${host.trim()}:${port}`,
-      lastError,
+      deviceName: `Lokální můstek → ${host.trim()}:${port}`,
     };
   }
 
-  // mode === 'browser' (AirPrint / Android Mopria / OS WiFi printer)
+  if (effectiveMode === 'tcp') {
+    if (!host.trim()) {
+      return {
+        ...base,
+        status: 'disconnected',
+        deviceName: null,
+        lastError: lastError ?? 'Není zadána IP adresa WiFi tiskárny.',
+      };
+    }
+    return {
+      ...base,
+      status: lastError ? 'error' : 'connected',
+      deviceName: `Server TCP ${host.trim()}:${port}`,
+    };
+  }
+
+  // effectiveMode === 'browser' (AirPrint / Android Mopria / OS WiFi printer)
   return {
+    ...base,
     status: 'connected',
-    mode: 'browser',
-    host,
-    port,
     deviceName: `Systémová WiFi (${customer.paperWidth} mm)`,
-    lastError,
   };
 }
 
@@ -651,7 +1177,8 @@ export async function printReceiptOnWifi(
   receipt: ReceiptDetail,
   customer: CustomerProfile
 ): Promise<{ ok: boolean; printedAt?: string; message: string }> {
-  const mode = customer.wifiPrinterMode || 'browser';
+  const state = deriveWifiPrinterState(customer);
+  const mode = state.effectiveMode;
 
   if (mode === 'virtual') {
     await new Promise((resolve) => window.setTimeout(resolve, 200));
@@ -661,6 +1188,36 @@ export async function printReceiptOnWifi(
       printedAt: new Date().toISOString(),
       message: `Účtenka ${receipt.receiptNumber} odeslána do virtuální WiFi tiskárny.`,
     };
+  }
+
+  if (mode === 'rawbt') {
+    const bytes = buildReceiptEscPos(receipt, customer);
+    const res = printEscPosViaRawBt(bytes);
+    await apiClient.markReceiptPrinted(receipt.id).catch(() => undefined);
+    return {
+      ok: res.ok,
+      printedAt: new Date().toISOString(),
+      message: `Účtenka ${receipt.receiptNumber} odeslána na pozadí do RawBT.`,
+    };
+  }
+
+  if (mode === 'bridge') {
+    const bytes = buildReceiptEscPos(receipt, customer);
+    const res = await printEscPosViaLocalBridge({
+      bridgeUrl: state.bridgeUrl,
+      host: state.host,
+      port: state.port,
+      bytes,
+    });
+    if (res.ok) {
+      await apiClient.markReceiptPrinted(receipt.id).catch(() => undefined);
+      return {
+        ok: true,
+        printedAt: new Date().toISOString(),
+        message: `Účtenka ${receipt.receiptNumber}: ${res.message}`,
+      };
+    }
+    return res;
   }
 
   if (mode === 'tcp') {
@@ -708,11 +1265,27 @@ export async function printDailyReportOnWifi(params: {
   eetDelayed: number;
   pendingEet: number;
 }): Promise<{ ok: boolean; message: string }> {
-  const mode = params.customer.wifiPrinterMode || 'browser';
+  const state = deriveWifiPrinterState(params.customer);
+  const mode = state.effectiveMode;
 
   if (mode === 'virtual') {
     await new Promise((resolve) => window.setTimeout(resolve, 200));
     return { ok: true, message: 'Denní uzávěrka odeslána do virtuální WiFi tiskárny.' };
+  }
+
+  if (mode === 'rawbt') {
+    const bytes = buildDailyReportEscPos(params);
+    return printEscPosViaRawBt(bytes);
+  }
+
+  if (mode === 'bridge') {
+    const bytes = buildDailyReportEscPos(params);
+    return printEscPosViaLocalBridge({
+      bridgeUrl: state.bridgeUrl,
+      host: state.host,
+      port: state.port,
+      bytes,
+    });
   }
 
   if (mode === 'tcp') {
@@ -741,21 +1314,51 @@ export async function printDailyReportOnWifi(params: {
 
 export async function testWifiPrinter(
   customer: CustomerProfile,
-  override?: { mode?: CustomerProfile['wifiPrinterMode']; host?: string; port?: number }
+  override?: {
+    deviceMode?: DeviceWifiPrinterMode;
+    host?: string;
+    port?: number;
+    bridgeUrl?: string;
+  }
 ): Promise<{ ok: boolean; message: string }> {
-  const mode = override?.mode ?? customer.wifiPrinterMode ?? 'browser';
+  const platformInfo = detectClientPlatform();
+  const deviceCfg = getDevicePrinterConfig();
+  const host = override?.host ?? customer.wifiPrinterHost ?? '';
+  const port = override?.port ?? customer.wifiPrinterPort ?? 9100;
+  const bridgeUrl = normalizeBridgeUrl(override?.bridgeUrl ?? deviceCfg.bridgeUrl);
+  const requestedMode = override?.deviceMode ?? deviceCfg.mode;
+  const effectiveMode = resolveEffectivePrinterMode({
+    deviceMode: requestedMode,
+    configuredOnDevice: true,
+    platform: platformInfo.platform,
+    host,
+    bridgeUrl,
+    accountMode: customer.wifiPrinterMode || 'browser',
+  });
 
-  if (mode === 'virtual') {
+  if (effectiveMode === 'virtual') {
     await new Promise((resolve) => window.setTimeout(resolve, 200));
     return { ok: true, message: 'Zkušební lístek odeslán do virtuální WiFi tiskárny.' };
   }
 
-  if (mode === 'tcp') {
+  if (effectiveMode === 'rawbt') {
+    const bytes = buildTestSlipEscPos(customer, host, port, 'Android RawBT');
+    return printEscPosViaRawBt(bytes);
+  }
+
+  if (effectiveMode === 'bridge') {
+    const bytes = buildTestSlipEscPos(customer, host, port, 'Lokalni mustek');
+    return printEscPosViaLocalBridge({
+      bridgeUrl,
+      host,
+      port,
+      bytes,
+    });
+  }
+
+  if (effectiveMode === 'tcp') {
     try {
-      const res = await apiClient.testWifiPrinterTcp({
-        host: override?.host ?? customer.wifiPrinterHost,
-        port: override?.port ?? customer.wifiPrinterPort,
-      });
+      const res = await apiClient.testWifiPrinterTcp({ host, port });
       return { ok: true, message: res.message };
     } catch (err) {
       return {

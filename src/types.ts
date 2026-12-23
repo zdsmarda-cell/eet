@@ -14,6 +14,12 @@ export type DiacriticsMode = 'ascii' | 'cp852' | 'utf8';
 
 export type WifiPrinterMode = 'browser' | 'tcp' | 'virtual';
 
+export type ClientPlatform = 'android' | 'ios' | 'desktop';
+
+export type DeviceWifiPrinterMode = 'auto' | 'bridge' | 'rawbt' | 'tcp' | 'browser' | 'virtual';
+
+export type EffectiveWifiPrinterMode = Exclude<DeviceWifiPrinterMode, 'auto'>;
+
 export type EetDeliveryStatus =
   | 'sent_immediate'
   | 'sent_delayed'
@@ -301,6 +307,10 @@ export interface AuthSession {
 export interface PrinterConnectionState {
   status: 'disconnected' | 'connecting' | 'connected' | 'virtual' | 'error';
   mode: WifiPrinterMode;
+  deviceMode: DeviceWifiPrinterMode;
+  effectiveMode: EffectiveWifiPrinterMode;
+  platform: ClientPlatform;
+  bridgeUrl: string;
   host: string;
   port: number;
   deviceName: string | null;

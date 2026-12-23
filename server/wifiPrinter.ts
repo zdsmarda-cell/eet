@@ -4,8 +4,19 @@ import type { CustomerProfile, DiacriticsMode, ReceiptDetail } from '../src/type
 const ESC = 0x1b;
 const GS = 0x1d;
 const LF = 0x0a;
-const WIFI_PRINT_TIMEOUT_MS = 4000;
+const WIFI_PRINT_TIMEOUT_MS = 6000;
 const MAX_PRINT_PAYLOAD_BYTES = 65_536;
+
+function isPrivateLanIpv4(host: string): boolean {
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  const m = host.match(/^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (m) {
+    const second = Number(m[1]);
+    return second >= 16 && second <= 31;
+  }
+  return false;
+}
 
 export interface WifiPrintResult {
   ok: boolean;
@@ -330,6 +341,7 @@ export async function sendEscPosToWifiPrinter(params: {
 
   return new Promise<WifiPrintResult>((resolve) => {
     let settled = false;
+    let connected = false;
     const finish = (result: WifiPrintResult) => {
       if (settled) return;
       settled = true;
@@ -341,10 +353,15 @@ export async function sendEscPosToWifiPrinter(params: {
 
     socket.on('timeout', () => {
       socket.destroy();
+      const timeoutSec = Math.round(WIFI_PRINT_TIMEOUT_MS / 1000);
+      const message =
+        !connected && isPrivateLanIpv4(targetHost)
+          ? `Server se nedokázal připojit k lokální IP ${targetHost}:${targetPort} do ${timeoutSec} s (cloudový server nevidí do vaší místní Wi-Fi). Použijte v nastavení tiskárny „Automaticky podle zařízení“ — na PC přes Lokální tiskový můstek nebo na Androidu přes RawBT.`
+          : `WiFi tiskárna (${targetHost}:${targetPort}) neodpověděla do ${timeoutSec} s. Zkontrolujte IP adresu, zapnutí tiskárny nebo přepněte režim tisku.`;
       finish({
         ok: false,
         bytesSent: 0,
-        message: `WiFi tiskárna (${targetHost}:${targetPort}) neodpověděla do ${WIFI_PRINT_TIMEOUT_MS / 1000} s. Zkontrolujte IP adresu, zapnutí tiskárny nebo přepněte na Systémový WiFi tisk.`,
+        message,
       });
     });
 
@@ -367,6 +384,7 @@ export async function sendEscPosToWifiPrinter(params: {
     });
 
     socket.connect(targetPort, targetHost, () => {
+      connected = true;
       socket.write(params.payload, (writeErr) => {
         if (writeErr) {
           socket.destroy();
@@ -377,6 +395,7 @@ export async function sendEscPosToWifiPrinter(params: {
           });
           return;
         }
+        socket.setTimeout(0);
         socket.end(() => {
           finish({
             ok: true,
