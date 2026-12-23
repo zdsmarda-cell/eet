@@ -908,9 +908,15 @@ class ServerRepository {
       return false;
     }
     if (filters.eetEnvironment && filters.eetEnvironment !== 'all') {
-      const normalizedEnv = r.eet?.environment === 'production' ? 'production' : 'playground';
-      if (normalizedEnv !== filters.eetEnvironment) {
-        return false;
+      const hasEet = Boolean(r.eet?.requested) && r.eet?.status !== 'not_registered';
+      if (filters.eetEnvironment === 'none') {
+        if (hasEet) return false;
+      } else {
+        if (!hasEet) return false;
+        const normalizedEnv = r.eet?.environment === 'production' ? 'production' : 'playground';
+        if (normalizedEnv !== filters.eetEnvironment) {
+          return false;
+        }
       }
     }
     if (filters.eetStatus && filters.eetStatus !== 'all') {
@@ -922,6 +928,15 @@ class ServerRepository {
       return false;
     }
     if (filters.printed === 'unprinted' && Boolean(r.printedAt)) {
+      return false;
+    }
+    if (filters.storno === 'active' && (r.isStorno || Boolean(r.stornoedByReceiptNumber))) {
+      return false;
+    }
+    if (filters.storno === 'stornoed' && !r.stornoedByReceiptNumber) {
+      return false;
+    }
+    if (filters.storno === 'storno_doc' && !r.isStorno) {
       return false;
     }
     if (filters.dateFrom && r.saleDate < filters.dateFrom) {

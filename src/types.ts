@@ -260,7 +260,7 @@ export interface EetConnectionTestResult {
 
 export type PaymentMethodFilter = 'all' | 'cash' | 'qr';
 
-export type EetEnvironmentFilter = 'all' | 'playground' | 'production';
+export type EetEnvironmentFilter = 'all' | 'playground' | 'production' | 'none';
 
 export type EetStatusFilter =
   | 'all'
@@ -272,11 +272,14 @@ export type EetStatusFilter =
 
 export type PrintedFilter = 'all' | 'printed' | 'unprinted';
 
+export type StornoFilter = 'all' | 'active' | 'stornoed' | 'storno_doc';
+
 export interface ReceiptFilters {
   paymentMethod: PaymentMethodFilter;
   eetEnvironment: EetEnvironmentFilter;
   eetStatus: EetStatusFilter;
   printed: PrintedFilter;
+  storno: StornoFilter;
   dateFrom: string; // YYYY-MM-DD or '' for unbounded
   dateTo: string; // YYYY-MM-DD or '' for unbounded
 }

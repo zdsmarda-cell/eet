@@ -1501,11 +1501,17 @@ export class MariaDbRepository implements DataStore {
       args.push(filters.paymentMethod);
     }
     if (filters?.eetEnvironment === 'production') {
-      clauses.push(`${prefix}eet_environment = ?`);
+      clauses.push(
+        `${prefix}eet_requested = 1 AND ${prefix}eet_status <> 'not_registered' AND ${prefix}eet_environment = ?`
+      );
       args.push('production');
     } else if (filters?.eetEnvironment === 'playground') {
-      clauses.push(`COALESCE(${prefix}eet_environment, 'playground') <> ?`);
+      clauses.push(
+        `${prefix}eet_requested = 1 AND ${prefix}eet_status <> 'not_registered' AND COALESCE(${prefix}eet_environment, 'playground') <> ?`
+      );
       args.push('production');
+    } else if (filters?.eetEnvironment === 'none') {
+      clauses.push(`(${prefix}eet_requested = 0 OR ${prefix}eet_status = 'not_registered')`);
     }
     if (
       filters?.eetStatus === 'sent_immediate' ||
@@ -1521,6 +1527,13 @@ export class MariaDbRepository implements DataStore {
       clauses.push(`${prefix}printed_at IS NOT NULL`);
     } else if (filters?.printed === 'unprinted') {
       clauses.push(`${prefix}printed_at IS NULL`);
+    }
+    if (filters?.storno === 'active') {
+      clauses.push(`${prefix}is_storno = 0 AND ${prefix}stornoed_by_receipt_no IS NULL`);
+    } else if (filters?.storno === 'stornoed') {
+      clauses.push(`${prefix}stornoed_by_receipt_no IS NOT NULL`);
+    } else if (filters?.storno === 'storno_doc') {
+      clauses.push(`${prefix}is_storno = 1`);
     }
     if (filters?.dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(filters.dateFrom)) {
       clauses.push(`${prefix}sale_date >= ?`);

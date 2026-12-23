@@ -27,6 +27,7 @@ import {
 } from '../lib/format';
 import { buildReceiptEscPos } from '../lib/wifiPrinter';
 import { QrCanvas } from './QrCanvas';
+import { getReceiptStornoEligibility } from './StornoConfirmModal';
 
 interface ThermalReceiptViewProps {
   receipt: ReceiptDetail;
@@ -178,7 +179,13 @@ export function ThermalReceiptView({
         .join(' ') + (escPosBytes.length > 128 ? ` … (+${escPosBytes.length - 128} B)` : '')
     : '';
 
-  const canStorno = !receipt.isStorno && !receipt.stornoedByReceiptNumber;
+  const stornoEligibility = getReceiptStornoEligibility({
+    createdAt: receipt.createdAt,
+    eetStatus: receipt.eet.status,
+    isStorno: receipt.isStorno,
+    stornoedByReceiptNumber: receipt.stornoedByReceiptNumber,
+  });
+  const canStorno = stornoEligibility.allowed;
 
   return (
     <div
@@ -518,7 +525,11 @@ export function ThermalReceiptView({
                   {receipt.isVatPayerSnapshot ? 'Plátce DPH' : 'Neplátce DPH'})
                 </div>
                 <span className="font-mono text-[10px] text-slate-500">
-                  {receipt.eet.environment === 'production' ? 'Ostré EET' : 'Playground'}
+                  {receipt.eet.requested && receipt.eet.status !== 'not_registered'
+                    ? receipt.eet.environment === 'production'
+                      ? 'Ostré EET'
+                      : 'Playground'
+                    : 'Bez EET'}
                 </span>
               </div>
 

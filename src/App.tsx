@@ -432,9 +432,32 @@ export default function App() {
         const storno = await apiClient.stornoReceipt(receipt.id);
         setSelectedReceipt(storno);
         setDataRevision((r) => r + 1);
-        showToast(`Vystaven storno doklad ${storno.receiptNumber}.`);
+        showToast(
+          storno.eet.status === 'sent_immediate'
+            ? `Vystaven storno doklad ${storno.receiptNumber} a odeslán do EET.`
+            : `Vystaven storno doklad ${storno.receiptNumber} (EET zařazeno do offline fronty).`
+        );
       } catch (err) {
         showToast(localizeErrorMessage(err, 'Storno se nezdařilo.'));
+      }
+    },
+    [showToast]
+  );
+
+  const handleStornoReceiptById = useCallback(
+    async (receiptId: string): Promise<boolean> => {
+      try {
+        const storno = await apiClient.stornoReceipt(receiptId);
+        setDataRevision((r) => r + 1);
+        showToast(
+          storno.eet.status === 'sent_immediate'
+            ? `Účtenka stornována dokladem ${storno.receiptNumber} a odeslána do EET.`
+            : `Účtenka stornována dokladem ${storno.receiptNumber} (EET storno čeká ve frontě).`
+        );
+        return true;
+      } catch (err) {
+        showToast(localizeErrorMessage(err, 'Storno se nezdařilo.'));
+        return false;
       }
     },
     [showToast]
@@ -652,6 +675,7 @@ export default function App() {
             onSaleCompleted={handleSaleCompleted}
             onOpenReceipt={handleOpenReceiptById}
             onReprintReceipt={handleReprintReceiptById}
+            onStornoReceipt={handleStornoReceiptById}
             onOpenPrinterModal={() => setPrinterModalOpen(true)}
             onToast={showToast}
           />
@@ -667,6 +691,7 @@ export default function App() {
             onReceiptFiltersChange={setReceiptFilters}
             onOpenReceipt={handleOpenReceiptById}
             onReprintReceipt={handleReprintReceiptById}
+            onStornoReceipt={handleStornoReceiptById}
             onPrintDailySummary={handlePrintDailySummary}
             onOpenPrinterModal={() => setPrinterModalOpen(true)}
             onSaveCustomer={handleSaveSettings}

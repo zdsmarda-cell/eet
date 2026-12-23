@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Ban,
   Banknote,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   FileSpreadsheet,
   Loader2,
   Maximize2,
@@ -48,6 +51,10 @@ import {
   matchesReceiptListItem,
   ReceiptFiltersPanel,
 } from './ReceiptFiltersPanel';
+import {
+  getReceiptStornoEligibility,
+  StornoConfirmModal,
+} from './StornoConfirmModal';
 
 interface PosViewProps {
   customer: CustomerProfile;
@@ -69,12 +76,27 @@ interface PosViewProps {
   }) => Promise<boolean>;
   onOpenReceipt: (receiptId: string) => Promise<void>;
   onReprintReceipt: (receiptId: string) => Promise<void>;
+  onStornoReceipt: (receiptId: string) => Promise<boolean>;
   onOpenPrinterModal: () => void;
   onToast: (msg: string) => void;
 }
 
 const PAGE_SIZE = 12;
-const RECEIPTS_PAGE_SIZE = 20;
+const RECEIPTS_PAGE_SIZE = 100;
+
+function buildPaginationItems(current: number, total: number): Array<number | 'ellipsis'> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, idx) => idx + 1);
+  }
+  const items: Array<number | 'ellipsis'> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) items.push('ellipsis');
+  for (let p = start; p <= end; p += 1) items.push(p);
+  if (end < total - 1) items.push('ellipsis');
+  items.push(total);
+  return items;
+}
 
 export function PosView({
   customer,
@@ -88,6 +110,7 @@ export function PosView({
   onSaleCompleted,
   onOpenReceipt,
   onReprintReceipt,
+  onStornoReceipt,
   onOpenPrinterModal,
   onToast,
 }: PosViewProps) {
@@ -119,14 +142,16 @@ export function PosView({
   const [hasMoreProducts, setHasMoreProducts] = useState(false);
   const [loadingProducts, setLoadingProducts] = useState(false);
 
-  // Recent receipts list (all receipts across dates)
+  // Recent receipts list (paginated by 100 across dates)
   const [recentReceipts, setRecentReceipts] = useState<ReceiptListItem[]>([]);
   const [recentTotal, setRecentTotal] = useState(0);
-  const [recentHasMore, setRecentHasMore] = useState(false);
+  const [receiptsPage, setReceiptsPage] = useState(1);
   const [loadingReceipts, setLoadingReceipts] = useState(false);
   const [receiptSearch, setReceiptSearch] = useState('');
   const [printingReceiptId, setPrintingReceiptId] = useState<string | null>(null);
   const [exportingExcel, setExportingExcel] = useState(false);
+  const [stornoModalReceipt, setStornoModalReceipt] = useState<ReceiptListItem | null>(null);
+  const [stornoSubmitting, setStornoSubmitting] = useState(false);
   const receiptsReqIdRef = useRef(0);
 
   // Active register & effective bank account (register account has priority over fallback customer.iban)
@@ -252,10 +277,12 @@ export function PosView({
     loadCategoryProducts(selectedCategoryId, 0, false);
   }, [selectedCategoryId, catalogRevision, loadCategoryProducts]);
 
-  // Step 3: Load recent receipts list when user opens Seznam účtenek or after sales/reprints/filters
+  // Step 3: Load recent receipts list (100 per page) when user opens Seznam účtenek or changes page/filters
   const loadRecentReceipts = useCallback(
-    async (offset: number, append: boolean, q: string, filters: ReceiptFilters) => {
+    async (pageNumber: number, q: string, filters: ReceiptFilters) => {
       const reqId = ++receiptsReqIdRef.current;
+      const safePage = Math.max(1, pageNumber);
+      const offset = (safePage - 1) * RECEIPTS_PAGE_SIZE;
       setLoadingReceipts(true);
       try {
         const page = await apiClient.getRecentReceipts({
@@ -265,9 +292,12 @@ export function PosView({
           filters,
         });
         if (reqId !== receiptsReqIdRef.current) return;
-        setRecentReceipts((prev) => (append ? [...prev, ...page.items] : page.items));
+        setRecentReceipts(page.items);
         setRecentTotal(page.total);
-        setRecentHasMore(page.hasMore);
+        const maxPage = Math.max(1, Math.ceil(page.total / RECEIPTS_PAGE_SIZE));
+        if (safePage > maxPage) {
+          setReceiptsPage(maxPage);
+        }
       } catch (err) {
         if (reqId !== receiptsReqIdRef.current) return;
         onToast(err instanceof Error ? err.message : 'Chyba načítání seznamu účtenek.');
@@ -285,9 +315,24 @@ export function PosView({
     eetEnvironment: filterEetEnv,
     eetStatus: filterEetStatus,
     printed: filterPrinted,
+    storno: filterStorno,
     dateFrom: filterDateFrom,
     dateTo: filterDateTo,
   } = receiptFilters;
+
+  // Reset to page 1 whenever search or filters change
+  useEffect(() => {
+    setReceiptsPage(1);
+  }, [
+    receiptSearch,
+    filterPayment,
+    filterEetEnv,
+    filterEetStatus,
+    filterPrinted,
+    filterStorno,
+    filterDateFrom,
+    filterDateTo,
+  ]);
 
   useEffect(() => {
     if (subTab !== 'receipts') return;
@@ -296,24 +341,27 @@ export function PosView({
       eetEnvironment: filterEetEnv,
       eetStatus: filterEetStatus,
       printed: filterPrinted,
+      storno: filterStorno,
       dateFrom: filterDateFrom,
       dateTo: filterDateTo,
     };
     if (!receiptSearch.trim()) {
-      void loadRecentReceipts(0, false, '', activeFilters);
+      void loadRecentReceipts(receiptsPage, '', activeFilters);
       return;
     }
     const timer = window.setTimeout(() => {
-      void loadRecentReceipts(0, false, receiptSearch, activeFilters);
+      void loadRecentReceipts(receiptsPage, receiptSearch, activeFilters);
     }, 200);
     return () => window.clearTimeout(timer);
   }, [
     subTab,
+    receiptsPage,
     receiptSearch,
     filterPayment,
     filterEetEnv,
     filterEetStatus,
     filterPrinted,
+    filterStorno,
     filterDateFrom,
     filterDateTo,
     dataRevision,
@@ -325,6 +373,10 @@ export function PosView({
     [recentReceipts, receiptFilters]
   );
 
+  const totalReceiptPages = Math.max(1, Math.ceil(recentTotal / RECEIPTS_PAGE_SIZE));
+  const receiptRangeStart = recentTotal === 0 ? 0 : (receiptsPage - 1) * RECEIPTS_PAGE_SIZE + 1;
+  const receiptRangeEnd = Math.min(recentTotal, (receiptsPage - 1) * RECEIPTS_PAGE_SIZE + visibleReceipts.length);
+
   const handleQuickExportExcel = async () => {
     if (exportingExcel) return;
     setExportingExcel(true);
@@ -334,7 +386,7 @@ export function PosView({
       const fromMonth = months.length > 0 ? months[months.length - 1] : currentMonth;
       const toMonth = months.length > 0 ? months[0] : currentMonth;
       await apiClient.downloadAccountingExcel(fromMonth, toMonth, receiptFilters);
-      onToast('Účetní Excel (.xlsx) podle aktuálních filtrů byl vygenerován a stažen.');
+      onToast('Účetní Excel (.xlsx) se všemi odpovídajícími účtenkami byl vygenerován a stažen.');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Chyba při stahování Excelu.');
     } finally {
@@ -349,6 +401,19 @@ export function PosView({
       await onReprintReceipt(receiptId);
     } finally {
       setPrintingReceiptId(null);
+    }
+  };
+
+  const handleConfirmStornoModal = async () => {
+    if (!stornoModalReceipt || stornoSubmitting) return;
+    setStornoSubmitting(true);
+    try {
+      const ok = await onStornoReceipt(stornoModalReceipt.id);
+      if (ok) {
+        setStornoModalReceipt(null);
+      }
+    } finally {
+      setStornoSubmitting(false);
     }
   };
 
@@ -924,7 +989,7 @@ export function PosView({
               </div>
               <button
                 type="button"
-                onClick={() => void loadRecentReceipts(0, false, receiptSearch, receiptFilters)}
+                onClick={() => void loadRecentReceipts(receiptsPage, receiptSearch, receiptFilters)}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loadingReceipts ? 'animate-spin' : ''}`} />
@@ -977,13 +1042,227 @@ export function PosView({
             </div>
           ) : (
             <>
-              <ul className={`divide-y divide-slate-100 transition-opacity ${loadingReceipts ? 'opacity-60' : ''}`}>
+              {/* Summary & Excel note bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/50 px-5 py-2 text-[11px] text-slate-600 tabular-nums">
+                <span>
+                  Zobrazeno <strong>{receiptRangeStart}–{receiptRangeEnd}</strong> z{' '}
+                  <strong>{recentTotal}</strong> účtenek (stránkování po {RECEIPTS_PAGE_SIZE})
+                </span>
+                <span className="text-slate-500">
+                  Export do Excelu obsahuje vždy všechny vyfiltrované účtenky bez omezení stránky.
+                </span>
+              </div>
+
+              {/* Desktop structured table with dedicated Storno column */}
+              <div
+                className={`hidden overflow-x-auto lg:block transition-opacity ${
+                  loadingReceipts ? 'opacity-60' : ''
+                }`}
+              >
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      <th className="py-2.5 pr-3 pl-5">Doklad / Datum</th>
+                      <th className="px-3 py-2.5">Platba / Tisk</th>
+                      <th className="px-3 py-2.5">EET</th>
+                      <th className="px-3 py-2.5">Storno</th>
+                      <th className="px-3 py-2.5 text-right">Částka</th>
+                      <th className="py-2.5 pr-5 pl-3 text-right">Akce</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {visibleReceipts.map((r) => {
+                      const isReprinting = printingReceiptId === r.id;
+                      const stornoCheck = getReceiptStornoEligibility(r);
+                      return (
+                        <tr
+                          key={r.id}
+                          className={`hover:bg-slate-50/80 ${
+                            r.stornoedByReceiptNumber ? 'bg-rose-50/30' : ''
+                          }`}
+                        >
+                          <td className="py-3 pr-3 pl-5 align-top">
+                            <button
+                              type="button"
+                              onClick={() => void onOpenReceipt(r.id)}
+                              className="block max-w-xs text-left"
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-sm font-bold text-slate-950 tabular-nums">
+                                  {r.receiptNumber}
+                                </span>
+                                <span className="text-xs text-slate-500 tabular-nums">
+                                  {formatDateTimeCs(r.createdAt)}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 truncate text-xs text-slate-500">
+                                {r.itemsPreview || `${r.itemsCount} ks`}
+                                {r.registerName ? ` · ${r.registerName}` : ''}
+                              </div>
+                            </button>
+                          </td>
+
+                          <td className="px-3 py-3 align-top whitespace-nowrap">
+                            <div className="font-medium text-slate-800">
+                              {paymentMethodLabel(r.paymentMethod)}
+                            </div>
+                            {r.variableSymbol && (
+                              <div className="font-mono text-[11px] font-semibold text-teal-800 tabular-nums">
+                                VS {r.variableSymbol}
+                              </div>
+                            )}
+                            <div className="mt-0.5">
+                              {r.printedAt ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-800">
+                                  <Check className="h-3 w-3" />
+                                  Vytištěno
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">Nevytištěno</span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="px-3 py-3 align-top">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`text-[11px] font-semibold ${
+                                  r.eetStatus === 'sent_immediate'
+                                    ? 'text-teal-700'
+                                    : r.eetStatus === 'sent_delayed'
+                                      ? 'text-indigo-700'
+                                      : r.eetStatus === 'pending_offline'
+                                        ? 'text-amber-700'
+                                        : r.eetStatus === 'expired_offline'
+                                          ? 'text-rose-700'
+                                          : 'text-slate-400'
+                                }`}
+                              >
+                                {eetDeliveryStatusLabel(r.eetStatus)}
+                              </span>
+                              {r.eetRequested && r.eetStatus !== 'not_registered' && (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                    r.eetEnvironment === 'production'
+                                      ? 'bg-teal-50 text-teal-800'
+                                      : 'bg-amber-50 text-amber-800'
+                                  }`}
+                                >
+                                  {r.eetEnvironment === 'production' ? 'Ostré EET' : 'Testovací EET'}
+                                </span>
+                              )}
+                            </div>
+                            {r.eetStatus === 'sent_delayed' && r.eetSentAt && (
+                              <div className="mt-0.5 text-[11px] font-medium text-indigo-800 tabular-nums">
+                                Offline {formatDateTimeCs(r.eetGeneratedOfflineAt ?? r.createdAt)} →{' '}
+                                {formatDateTimeCs(r.eetSentAt)}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="px-3 py-3 align-top whitespace-nowrap">
+                            {r.stornoedByReceiptNumber ? (
+                              <div>
+                                <span className="inline-flex items-center gap-1 rounded bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-800">
+                                  <Ban className="h-3 w-3" />
+                                  Stornováno
+                                </span>
+                                <div className="mt-0.5 font-mono text-[11px] text-rose-700">
+                                  → {r.stornoedByReceiptNumber}
+                                </div>
+                              </div>
+                            ) : r.isStorno ? (
+                              <div>
+                                <span className="inline-flex items-center rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-800">
+                                  Storno doklad
+                                </span>
+                                {r.stornoOfReceiptNumber && (
+                                  <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                                    ← {r.stornoOfReceiptNumber}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">Ne</span>
+                            )}
+                          </td>
+
+                          <td className="px-3 py-3 text-right align-top whitespace-nowrap">
+                            <span
+                              className={`font-mono text-sm font-bold tabular-nums ${
+                                r.isStorno
+                                  ? 'text-rose-700'
+                                  : r.stornoedByReceiptNumber
+                                    ? 'text-slate-400 line-through'
+                                    : 'text-slate-950'
+                              }`}
+                            >
+                              {r.isSummaryOnly || r.totalAmount === null
+                                ? 'Sumární'
+                                : formatCzkFixed(r.totalAmount)}
+                            </span>
+                          </td>
+
+                          <td className="py-3 pr-5 pl-3 text-right align-top whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {stornoCheck.allowed && (
+                                <button
+                                  type="button"
+                                  onClick={() => setStornoModalReceipt(r)}
+                                  title="Stornovat účtenku a odeslat storno do EET (do 48 h)"
+                                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                                >
+                                  <Ban className="h-3.5 w-3.5" />
+                                  <span>Stornovat</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void onOpenReceipt(r.id)}
+                                title="Zobrazit QR kód a detail dokladu"
+                                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                <QrCode className="h-3.5 w-3.5 text-teal-700" />
+                                <span>Detail</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(printingReceiptId)}
+                                onClick={() => void handleQuickReprint(r.id)}
+                                title="Opakovaný tisk účtenky na WiFi tiskárně"
+                                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-teal-700 px-2.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                              >
+                                {isReprinting ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Printer className="h-3.5 w-3.5" />
+                                )}
+                                <span>{isReprinting ? 'Tisknu…' : 'Tisk'}</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile / Tablet stacked list */}
+              <ul
+                className={`divide-y divide-slate-100 lg:hidden transition-opacity ${
+                  loadingReceipts ? 'opacity-60' : ''
+                }`}
+              >
                 {visibleReceipts.map((r) => {
                   const isReprinting = printingReceiptId === r.id;
+                  const stornoCheck = getReceiptStornoEligibility(r);
                   return (
                     <li
                       key={r.id}
-                      className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 hover:bg-slate-50/80"
+                      className={`flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 hover:bg-slate-50/80 ${
+                        r.stornoedByReceiptNumber ? 'bg-rose-50/30' : ''
+                      }`}
                     >
                       <button
                         type="button"
@@ -994,9 +1273,15 @@ export function PosView({
                           <span className="font-mono text-sm font-bold text-slate-950 tabular-nums">
                             {r.receiptNumber}
                           </span>
+                          {r.stornoedByReceiptNumber && (
+                            <span className="inline-flex items-center gap-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                              <Ban className="h-2.5 w-2.5" />
+                              STORNOVÁNO ({r.stornoedByReceiptNumber})
+                            </span>
+                          )}
                           {r.isStorno && (
-                            <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
-                              STORNO
+                            <span className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                              STORNO DOKLAD{r.stornoOfReceiptNumber ? ` (${r.stornoOfReceiptNumber})` : ''}
                             </span>
                           )}
                           <span className="text-xs text-slate-500 tabular-nums">
@@ -1025,15 +1310,17 @@ export function PosView({
                           >
                             {eetDeliveryStatusLabel(r.eetStatus)}
                           </span>
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                              r.eetEnvironment === 'production'
-                                ? 'bg-teal-50 text-teal-800'
-                                : 'bg-amber-50 text-amber-800'
-                            }`}
-                          >
-                            {r.eetEnvironment === 'production' ? 'Ostré EET' : 'Testovací EET'}
-                          </span>
+                          {r.eetRequested && r.eetStatus !== 'not_registered' && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                r.eetEnvironment === 'production'
+                                  ? 'bg-teal-50 text-teal-800'
+                                  : 'bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              {r.eetEnvironment === 'production' ? 'Ostré EET' : 'Testovací EET'}
+                            </span>
+                          )}
                           {r.printedAt ? (
                             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-800">
                               <Check className="h-3 w-3" />
@@ -1054,16 +1341,30 @@ export function PosView({
                         )}
                       </button>
 
-                      <div className="flex items-center gap-2.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <div
                           className={`font-mono text-sm font-bold tabular-nums ${
-                            r.isStorno ? 'text-rose-700' : 'text-slate-950'
+                            r.isStorno
+                              ? 'text-rose-700'
+                              : r.stornoedByReceiptNumber
+                                ? 'text-slate-400 line-through'
+                                : 'text-slate-950'
                           }`}
                         >
                           {r.isSummaryOnly || r.totalAmount === null
                             ? 'Sumární'
                             : formatCzkFixed(r.totalAmount)}
                         </div>
+                        {stornoCheck.allowed && (
+                          <button
+                            type="button"
+                            onClick={() => setStornoModalReceipt(r)}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                          >
+                            <Ban className="h-3.5 w-3.5" />
+                            <span>Stornovat</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void onOpenReceipt(r.id)}
@@ -1093,30 +1394,56 @@ export function PosView({
                 })}
               </ul>
 
-              {recentHasMore && (
-                <div className="border-t border-slate-100 p-4 text-center">
-                  <button
-                    type="button"
-                    disabled={loadingReceipts}
-                    onClick={() =>
-                      void loadRecentReceipts(
-                        recentReceipts.length,
-                        true,
-                        receiptSearch,
-                        receiptFilters
+              {/* Numbered Pagination by 100 */}
+              {totalReceiptPages > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/50 px-5 py-3.5">
+                  <span className="text-xs text-slate-600 tabular-nums">
+                    Strana <strong>{receiptsPage}</strong> z <strong>{totalReceiptPages}</strong> ·
+                    celkem {recentTotal} účtenek
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={loadingReceipts || receiptsPage <= 1}
+                      onClick={() => setReceiptsPage((p) => Math.max(1, p - 1))}
+                      className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                      <span>Předchozí</span>
+                    </button>
+
+                    {buildPaginationItems(receiptsPage, totalReceiptPages).map((entry, idx) =>
+                      entry === 'ellipsis' ? (
+                        <span key={`e-${idx}`} className="px-2 text-xs text-slate-400">
+                          …
+                        </span>
+                      ) : (
+                        <button
+                          key={entry}
+                          type="button"
+                          disabled={loadingReceipts}
+                          onClick={() => setReceiptsPage(entry)}
+                          className={`min-h-[38px] min-w-[38px] rounded-xl px-2.5 font-mono text-xs font-semibold transition-colors tabular-nums ${
+                            entry === receiptsPage
+                              ? 'bg-teal-700 text-white shadow-xs'
+                              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {entry}
+                        </button>
                       )
-                    }
-                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-                  >
-                    {loadingReceipts ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <ChevronDown className="h-4 w-4" />
                     )}
-                    <span>
-                      Načíst další účtenky ({recentTotal - recentReceipts.length} zbývá)
-                    </span>
-                  </button>
+
+                    <button
+                      type="button"
+                      disabled={loadingReceipts || receiptsPage >= totalReceiptPages}
+                      onClick={() => setReceiptsPage((p) => Math.min(totalReceiptPages, p + 1))}
+                      className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+                    >
+                      <span>Další</span>
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
               )}
             </>
@@ -1587,6 +1914,16 @@ export function PosView({
             </button>
           </div>
         </div>
+      )}
+      {stornoModalReceipt && (
+        <StornoConfirmModal
+          receipt={stornoModalReceipt}
+          submitting={stornoSubmitting}
+          onConfirm={handleConfirmStornoModal}
+          onClose={() => {
+            if (!stornoSubmitting) setStornoModalReceipt(null);
+          }}
+        />
       )}
     </div>
   );

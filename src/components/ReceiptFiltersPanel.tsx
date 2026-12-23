@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Ban,
   Banknote,
   Calendar,
   ChevronDown,
@@ -20,6 +21,7 @@ import type {
   PrintedFilter,
   ReceiptFilters,
   ReceiptListItem,
+  StornoFilter,
 } from '../types';
 
 export function formatLocalIsoDate(date: Date): string {
@@ -56,6 +58,7 @@ export function createDefaultReceiptFilters(): ReceiptFilters {
     eetEnvironment: 'all',
     eetStatus: 'all',
     printed: 'all',
+    storno: 'all',
     dateFrom: today,
     dateTo: today,
   };
@@ -69,6 +72,7 @@ export function countActiveReceiptFilters(filters: ReceiptFilters): number {
   if (filters.eetEnvironment !== 'all') count += 1;
   if (filters.eetStatus !== 'all') count += 1;
   if (filters.printed !== 'all') count += 1;
+  if (filters.storno !== 'all') count += 1;
   if (filters.dateFrom || filters.dateTo) count += 1;
   return count;
 }
@@ -98,6 +102,7 @@ export function describeActiveReceiptFilters(filters: ReceiptFilters): string[] 
 
   if (filters.eetEnvironment === 'playground') parts.push('Testovací EET');
   else if (filters.eetEnvironment === 'production') parts.push('Ostré EET');
+  else if (filters.eetEnvironment === 'none') parts.push('Prostředí: Bez EET');
 
   if (filters.eetStatus === 'sent_immediate') parts.push('EET ihned');
   else if (filters.eetStatus === 'sent_delayed') parts.push('Offline → doposláno');
@@ -108,20 +113,40 @@ export function describeActiveReceiptFilters(filters: ReceiptFilters): string[] 
   if (filters.printed === 'printed') parts.push('Vytištěno');
   else if (filters.printed === 'unprinted') parts.push('Nevytištěno');
 
+  if (filters.storno === 'active') parts.push('Nestornované');
+  else if (filters.storno === 'stornoed') parts.push('Stornované');
+  else if (filters.storno === 'storno_doc') parts.push('Storno doklady');
+
   return parts;
 }
 
 export function matchesReceiptListItem(
-  item: Pick<ReceiptListItem, 'paymentMethod' | 'eetEnvironment' | 'eetStatus' | 'printedAt' | 'saleDate'>,
+  item: Pick<
+    ReceiptListItem,
+    | 'paymentMethod'
+    | 'eetRequested'
+    | 'eetEnvironment'
+    | 'eetStatus'
+    | 'printedAt'
+    | 'saleDate'
+    | 'isStorno'
+    | 'stornoedByReceiptNumber'
+  >,
   filters: ReceiptFilters
 ): boolean {
   if (filters.paymentMethod !== 'all' && item.paymentMethod !== filters.paymentMethod) {
     return false;
   }
   if (filters.eetEnvironment !== 'all') {
-    const normalizedEnv = item.eetEnvironment === 'production' ? 'production' : 'playground';
-    if (normalizedEnv !== filters.eetEnvironment) {
-      return false;
+    const hasEet = Boolean(item.eetRequested) && item.eetStatus !== 'not_registered';
+    if (filters.eetEnvironment === 'none') {
+      if (hasEet) return false;
+    } else {
+      if (!hasEet) return false;
+      const normalizedEnv = item.eetEnvironment === 'production' ? 'production' : 'playground';
+      if (normalizedEnv !== filters.eetEnvironment) {
+        return false;
+      }
     }
   }
   if (filters.eetStatus !== 'all' && item.eetStatus !== filters.eetStatus) {
@@ -131,6 +156,15 @@ export function matchesReceiptListItem(
     return false;
   }
   if (filters.printed === 'unprinted' && Boolean(item.printedAt)) {
+    return false;
+  }
+  if (filters.storno === 'active' && (item.isStorno || Boolean(item.stornoedByReceiptNumber))) {
+    return false;
+  }
+  if (filters.storno === 'stornoed' && !item.stornoedByReceiptNumber) {
+    return false;
+  }
+  if (filters.storno === 'storno_doc' && !item.isStorno) {
     return false;
   }
   if (filters.dateFrom && item.saleDate < filters.dateFrom) {
@@ -183,6 +217,10 @@ export const ReceiptFiltersPanel: React.FC<ReceiptFiltersPanelProps> = ({
     onChange({ ...filters, printed });
   };
 
+  const setStorno = (storno: StornoFilter) => {
+    onChange({ ...filters, storno });
+  };
+
   const setDateFrom = (nextFrom: string) => {
     const nextTo = nextFrom && filters.dateTo && nextFrom > filters.dateTo ? nextFrom : filters.dateTo;
     onChange({ ...filters, dateFrom: nextFrom, dateTo: nextTo });
@@ -204,6 +242,7 @@ export const ReceiptFiltersPanel: React.FC<ReceiptFiltersPanelProps> = ({
       eetEnvironment: 'all',
       eetStatus: 'all',
       printed: 'all',
+      storno: 'all',
       dateFrom: today,
       dateTo: today,
     });
@@ -214,6 +253,7 @@ export const ReceiptFiltersPanel: React.FC<ReceiptFiltersPanelProps> = ({
     filters.eetEnvironment !== 'all' ||
     filters.eetStatus !== 'all' ||
     filters.printed !== 'all' ||
+    filters.storno !== 'all' ||
     !isTodaySelected;
 
   return (
@@ -358,9 +398,9 @@ export const ReceiptFiltersPanel: React.FC<ReceiptFiltersPanelProps> = ({
       {/* Collapsible Filter Controls */}
       {open && (
         <div className="border-t border-slate-200/80 bg-white px-5 py-4 space-y-4">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             {/* 1. Payment Method */}
-            <div>
+            <div className="lg:col-span-3">
               <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                 Způsob platby
               </div>
@@ -393,16 +433,17 @@ export const ReceiptFiltersPanel: React.FC<ReceiptFiltersPanelProps> = ({
             </div>
 
             {/* 2. EET Environment */}
-            <div>
+            <div className="lg:col-span-5">
               <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                 Prostředí EET
               </div>
-              <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
+              <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 sm:grid-cols-4">
                 {(
                   [
                     { id: 'all', label: 'Vše', icon: null },
                     { id: 'playground', label: 'Testovací', icon: FlaskConical },
                     { id: 'production', label: 'Ostré', icon: ShieldCheck },
+                    { id: 'none', label: 'Bez EET', icon: null },
                   ] as const
                 ).map(({ id, label, icon: Icon }) => {
                   const active = filters.eetEnvironment === id;
@@ -430,7 +471,7 @@ export const ReceiptFiltersPanel: React.FC<ReceiptFiltersPanelProps> = ({
             </div>
 
             {/* 3. Print Status */}
-            <div>
+            <div className="lg:col-span-4">
               <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                 Tisk účtenky
               </div>
@@ -496,6 +537,42 @@ export const ReceiptFiltersPanel: React.FC<ReceiptFiltersPanelProps> = ({
                               : id === 'sent_immediate'
                                 ? 'bg-teal-700 text-white shadow-xs'
                                 : 'bg-slate-900 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {Icon && <Icon className="h-3.5 w-3.5 shrink-0" />}
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 5. Storno Status Filter (default: all) */}
+          <div>
+            <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              Storno účtenky
+            </div>
+            <div className="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
+              {(
+                [
+                  { id: 'all', label: 'Všechny', icon: null },
+                  { id: 'active', label: 'Nestornované', icon: null },
+                  { id: 'stornoed', label: 'Stornované', icon: Ban },
+                  { id: 'storno_doc', label: 'Storno doklady', icon: RotateCcw },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => {
+                const active = filters.storno === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setStorno(id)}
+                    className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? id === 'stornoed' || id === 'storno_doc'
+                          ? 'bg-rose-700 text-white shadow-xs'
+                          : 'bg-slate-900 text-white shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >

@@ -69,13 +69,21 @@ function paymentFilterLabelCs(f?: ReceiptFilters['paymentMethod']): string {
 function eetEnvFilterLabelCs(f?: ReceiptFilters['eetEnvironment']): string {
   if (f === 'playground') return 'Pouze testovací EET (Playground)';
   if (f === 'production') return 'Pouze ostré EET';
-  return 'Všechna prostředí (Testovací i Ostré)';
+  if (f === 'none') return 'Pouze doklady bez EET';
+  return 'Vše (Testovací, Ostré i Bez EET)';
 }
 
 function printedFilterLabelCs(f?: ReceiptFilters['printed']): string {
   if (f === 'printed') return 'Pouze vytištěné účtenky';
   if (f === 'unprinted') return 'Pouze nevytištěné účtenky';
   return 'Všechny (Vytištěné i nevytištěné)';
+}
+
+function stornoFilterLabelCs(f?: ReceiptFilters['storno']): string {
+  if (f === 'active') return 'Pouze nestornované doklady';
+  if (f === 'stornoed') return 'Pouze stornované účtenky';
+  if (f === 'storno_doc') return 'Pouze storno doklady';
+  return 'Všechny (Aktivní, Stornované i Storno doklady)';
 }
 
 function eetStatusFilterLabelCs(f?: ReceiptFilters['eetStatus']): string {
@@ -127,6 +135,7 @@ export async function generateAccountingExcelBuffer(params: {
     { header: 'Pokladna', key: 'registerName', width: 20 },
     { header: 'Datum a čas vystavení', key: 'createdAt', width: 21 },
     { header: 'Typ dokladu', key: 'docType', width: 16 },
+    { header: 'Stornováno', key: 'stornoStatus', width: 24 },
     { header: 'Způsob platby', key: 'payment', width: 13 },
     { header: 'Vytištěno', key: 'printed', width: 22 },
     { header: 'Celkem (Kč)', key: 'total', width: 14 },
@@ -209,6 +218,11 @@ export async function generateAccountingExcelBuffer(params: {
         : r.isSummaryOnly
           ? 'Sumární záznam'
           : 'Prodej',
+      stornoStatus: r.stornoedByReceiptNumber
+        ? `Stornováno (${r.stornoedByReceiptNumber})`
+        : r.isStorno
+          ? `Storno doklad (k ${r.stornoOfReceiptNumber ?? ''})`
+          : 'Ne',
       payment: paymentLabelCs(r.paymentMethod),
       printed: r.printedAt ? `Ano (${formatCsDateTime(r.printedAt)})` : 'Ne',
       total: r.totalAmount === null ? '' : r.totalAmount,
@@ -217,7 +231,12 @@ export async function generateAccountingExcelBuffer(params: {
       base12: r12 ? r12.base : 0,
       vat12: r12 ? r12.vat : 0,
       base0: r0 ? r0.total : 0,
-      eetEnv: r.eet.environment === 'production' ? 'Ostré' : 'Playground',
+      eetEnv:
+        r.eet.requested && r.eet.status !== 'not_registered'
+          ? r.eet.environment === 'production'
+            ? 'Ostré'
+            : 'Playground'
+          : 'Bez EET',
       eetStatus: eetStatusCs(r.eet.status),
       offlineAt: formatCsDateTime(r.eet.generatedOfflineAt),
       sentAt: formatCsDateTime(r.eet.sentAt),
@@ -254,6 +273,7 @@ export async function generateAccountingExcelBuffer(params: {
   sheetSummary.addRow(['Filtr — Prostředí EET:', eetEnvFilterLabelCs(filters?.eetEnvironment)]);
   sheetSummary.addRow(['Filtr — Stav EET:', eetStatusFilterLabelCs(filters?.eetStatus)]);
   sheetSummary.addRow(['Filtr — Tisk účtenky:', printedFilterLabelCs(filters?.printed)]);
+  sheetSummary.addRow(['Filtr — Storno:', stornoFilterLabelCs(filters?.storno)]);
   sheetSummary.addRow([
     'Filtr — Časové rozpětí:',
     dateRangeFilterLabelCs(filters?.dateFrom, filters?.dateTo),

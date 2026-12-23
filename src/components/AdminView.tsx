@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Ban,
   Building2,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clock,
   FileSpreadsheet,
@@ -66,6 +68,12 @@ import {
   matchesReceiptListItem,
   ReceiptFiltersPanel,
 } from './ReceiptFiltersPanel';
+import {
+  getReceiptStornoEligibility,
+  StornoConfirmModal,
+} from './StornoConfirmModal';
+
+const DAY_RECEIPTS_PAGE_SIZE = 100;
 
 interface AdminViewProps {
   customer: CustomerProfile;
@@ -76,6 +84,7 @@ interface AdminViewProps {
   onReceiptFiltersChange: (next: ReceiptFilters) => void;
   onOpenReceipt: (receiptId: string) => Promise<void>;
   onReprintReceipt: (receiptId: string) => Promise<void>;
+  onStornoReceipt: (receiptId: string) => Promise<boolean>;
   onPrintDailySummary: (params: {
     dateLabel: string;
     count: number;
@@ -112,6 +121,7 @@ type RegisterField =
 interface DayReceiptsState {
   items: ReceiptListItem[];
   total: number;
+  page: number;
   hasMore: boolean;
   loading: boolean;
   filter: string;
@@ -139,6 +149,7 @@ export function AdminView({
   onReceiptFiltersChange,
   onOpenReceipt,
   onReprintReceipt,
+  onStornoReceipt,
   onPrintDailySummary,
   onOpenPrinterModal,
   onSaveCustomer,
@@ -187,6 +198,8 @@ export function AdminView({
   const [dayReceipts, setDayReceipts] = useState<Record<string, DayReceiptsState>>({});
   const [batchResending, setBatchResending] = useState(false);
   const [reprintingId, setReprintingId] = useState<string | null>(null);
+  const [stornoModalReceipt, setStornoModalReceipt] = useState<ReceiptListItem | null>(null);
+  const [stornoSubmitting, setStornoSubmitting] = useState(false);
   const daysReqIdRef = useRef(0);
   const dayReceiptsReqIdRef = useRef<Record<string, number>>({});
 
@@ -284,6 +297,7 @@ export function AdminView({
     eetEnvironment: filterEetEnv,
     eetStatus: filterEetStatus,
     printed: filterPrinted,
+    storno: filterStorno,
     dateFrom: filterDateFrom,
     dateTo: filterDateTo,
   } = receiptFilters;
@@ -297,6 +311,7 @@ export function AdminView({
         eetEnvironment: filterEetEnv,
         eetStatus: filterEetStatus,
         printed: filterPrinted,
+        storno: filterStorno,
         dateFrom: filterDateFrom,
         dateTo: filterDateTo,
       });
@@ -321,6 +336,7 @@ export function AdminView({
     filterEetEnv,
     filterEetStatus,
     filterPrinted,
+    filterStorno,
     filterDateFrom,
     filterDateTo,
     onToast,
@@ -339,11 +355,13 @@ export function AdminView({
     async (date: string, offset: number, append: boolean, eetFilter = 'all') => {
       const reqId = (dayReceiptsReqIdRef.current[date] ?? 0) + 1;
       dayReceiptsReqIdRef.current[date] = reqId;
+      const pageNum = Math.floor(offset / DAY_RECEIPTS_PAGE_SIZE) + 1;
       setDayReceipts((prev) => ({
         ...prev,
         [date]: {
-          items: append ? prev[date]?.items ?? [] : [],
+          items: append ? prev[date]?.items ?? [] : prev[date]?.items ?? [],
           total: prev[date]?.total ?? 0,
+          page: pageNum,
           hasMore: prev[date]?.hasMore ?? false,
           loading: true,
           filter: eetFilter,
@@ -352,7 +370,7 @@ export function AdminView({
       try {
         const page = await apiClient.getDayReceiptsPage({
           date,
-          limit: 15,
+          limit: DAY_RECEIPTS_PAGE_SIZE,
           offset,
           eetFilter,
           filters: {
@@ -360,6 +378,7 @@ export function AdminView({
             eetEnvironment: filterEetEnv,
             eetStatus: filterEetStatus,
             printed: filterPrinted,
+            storno: filterStorno,
             dateFrom: filterDateFrom,
             dateTo: filterDateTo,
           },
@@ -370,6 +389,7 @@ export function AdminView({
           [date]: {
             items: append ? [...(prev[date]?.items ?? []), ...page.items] : page.items,
             total: page.total,
+            page: pageNum,
             hasMore: page.hasMore,
             loading: false,
             filter: eetFilter,
@@ -381,7 +401,7 @@ export function AdminView({
         setDayReceipts((prev) => ({
           ...prev,
           [date]: {
-            ...(prev[date] ?? { items: [], total: 0, hasMore: false, filter: eetFilter }),
+            ...(prev[date] ?? { items: [], total: 0, page: 1, hasMore: false, filter: eetFilter }),
             loading: false,
           },
         }));
@@ -392,11 +412,25 @@ export function AdminView({
       filterEetEnv,
       filterEetStatus,
       filterPrinted,
+      filterStorno,
       filterDateFrom,
       filterDateTo,
       onToast,
     ]
   );
+
+  const handleConfirmStornoModal = async () => {
+    if (!stornoModalReceipt || stornoSubmitting) return;
+    setStornoSubmitting(true);
+    try {
+      const ok = await onStornoReceipt(stornoModalReceipt.id);
+      if (ok) {
+        setStornoModalReceipt(null);
+      }
+    } finally {
+      setStornoSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     if (!expandedDate || section !== 'sales') return;
@@ -1059,176 +1093,245 @@ export function AdminView({
                           return (
                             <>
                               <ul className="divide-y divide-slate-100">
-                                {visibleDayItems.map((item) => (
-                                <li
-                                  key={item.id}
-                                  className="flex items-center gap-2 bg-white px-4 py-3 hover:bg-slate-50 sm:px-5"
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => onOpenReceipt(item.id)}
-                                    className="flex min-w-0 flex-1 items-start justify-between gap-3 text-left"
-                                  >
-                                    <div className="min-w-0 flex-1 space-y-1">
-                                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                                        <span className="font-mono font-bold text-slate-950 tabular-nums">
-                                          {item.receiptNumber}
-                                        </span>
-                                        <span className="text-slate-300" aria-hidden="true">
-                                          ·
-                                        </span>
-                                        <span className="font-medium text-slate-700">
-                                          {item.registerName}
-                                        </span>
-                                        <span className="text-slate-300" aria-hidden="true">
-                                          ·
-                                        </span>
-                                        <span className="font-mono text-slate-600 tabular-nums">
-                                          {formatTimeOnlyCs(item.createdAt)}
-                                        </span>
-                                        <span className="text-slate-300" aria-hidden="true">
-                                          ·
-                                        </span>
-                                        <span className="text-slate-600">
-                                          {paymentMethodLabel(item.paymentMethod)}
-                                        </span>
-                                        {item.variableSymbol && (
-                                          <>
+                                {visibleDayItems.map((item) => {
+                                  const stornoCheck = getReceiptStornoEligibility(item);
+                                  return (
+                                    <li
+                                      key={item.id}
+                                      className={`flex items-center gap-2 px-4 py-3 hover:bg-slate-50 sm:px-5 ${
+                                        item.stornoedByReceiptNumber ? 'bg-rose-50/30' : 'bg-white'
+                                      }`}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => onOpenReceipt(item.id)}
+                                        className="flex min-w-0 flex-1 items-start justify-between gap-3 text-left"
+                                      >
+                                        <div className="min-w-0 flex-1 space-y-1">
+                                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                                            <span className="font-mono font-bold text-slate-950 tabular-nums">
+                                              {item.receiptNumber}
+                                            </span>
+                                            {item.stornoedByReceiptNumber && (
+                                              <span className="inline-flex items-center gap-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                                                <Ban className="h-2.5 w-2.5" />
+                                                Stornováno ({item.stornoedByReceiptNumber})
+                                              </span>
+                                            )}
+                                            {item.isStorno && (
+                                              <span className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                                                Storno doklad
+                                                {item.stornoOfReceiptNumber
+                                                  ? ` (k ${item.stornoOfReceiptNumber})`
+                                                  : ''}
+                                              </span>
+                                            )}
                                             <span className="text-slate-300" aria-hidden="true">
                                               ·
                                             </span>
-                                            <span className="font-mono text-teal-800 tabular-nums">
-                                              VS {item.variableSymbol}
+                                            <span className="font-medium text-slate-700">
+                                              {item.registerName}
                                             </span>
-                                          </>
-                                        )}
-                                      </div>
-
-                                      <p className="truncate text-xs text-slate-600">
-                                        {item.itemsPreview}
-                                      </p>
-
-                                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
-                                        <Clock className="h-3 w-3 text-slate-400 shrink-0" />
-                                        <span
-                                          className={
-                                            item.eetStatus === 'sent_immediate'
-                                              ? 'font-semibold text-teal-700'
-                                              : item.eetStatus === 'sent_delayed'
-                                                ? 'font-semibold text-indigo-700'
-                                                : item.eetStatus === 'pending_offline'
-                                                  ? 'font-semibold text-amber-700'
-                                                  : item.eetStatus === 'expired_offline'
-                                                    ? 'font-semibold text-rose-700'
-                                                    : 'text-slate-500'
-                                          }
-                                        >
-                                          {eetDeliveryStatusLabel(item.eetStatus)}
-                                        </span>
-                                        <span
-                                          className={
-                                            item.eetEnvironment === 'production'
-                                              ? 'font-medium text-teal-800'
-                                              : 'font-medium text-amber-700'
-                                          }
-                                        >
-                                          ({item.eetEnvironment === 'production' ? 'Ostré EET' : 'Testovací EET'})
-                                        </span>
-                                        {item.eetStatus === 'sent_immediate' && item.eetSentAt && (
-                                          <span className="text-slate-500">
-                                            v {formatTimeOnlyCs(item.eetSentAt)}
-                                          </span>
-                                        )}
-                                        {item.eetStatus === 'sent_delayed' && (
-                                          <span className="font-medium text-indigo-800">
-                                            Offline {formatDateTimeCs(item.eetGeneratedOfflineAt ?? item.createdAt)} →
-                                            Doposláno {formatDateTimeCs(item.eetSentAt)}
-                                          </span>
-                                        )}
-                                        {item.eetStatus === 'pending_offline' &&
-                                          item.eetGeneratedOfflineAt && (
-                                            <span className="text-amber-800">
-                                              Offline od {formatDateTimeCs(item.eetGeneratedOfflineAt)}
+                                            <span className="text-slate-300" aria-hidden="true">
+                                              ·
                                             </span>
-                                          )}
-                                        {item.eetStatus === 'expired_offline' && (
-                                          <span className="text-rose-800">
-                                            Vyřazeno po 48 h (neodesláno)
-                                          </span>
-                                        )}
-                                        {item.printedAt ? (
-                                          <span className="font-medium text-teal-700">
-                                            · Vytištěno
-                                          </span>
-                                        ) : (
-                                          <span className="text-slate-400">· Nevytištěno</span>
-                                        )}
-                                      </div>
-                                    </div>
-
-                                    <div className="flex items-center gap-2 shrink-0">
-                                      <div className="text-right">
-                                        <div
-                                          className={`font-mono text-sm font-bold tabular-nums ${
-                                            item.isStorno
-                                              ? 'text-rose-700'
-                                              : item.isSummaryOnly
-                                                ? 'text-slate-500'
-                                                : 'text-slate-950'
-                                          }`}
-                                        >
-                                          {formatCzk(item.totalAmount)}
-                                        </div>
-                                        {item.eetFik && (
-                                          <div className="font-mono text-[10px] text-slate-400">
-                                            FIK {item.eetFik.slice(0, 8)}…
+                                            <span className="font-mono text-slate-600 tabular-nums">
+                                              {formatTimeOnlyCs(item.createdAt)}
+                                            </span>
+                                            <span className="text-slate-300" aria-hidden="true">
+                                              ·
+                                            </span>
+                                            <span className="text-slate-600">
+                                              {paymentMethodLabel(item.paymentMethod)}
+                                            </span>
+                                            {item.variableSymbol && (
+                                              <>
+                                                <span className="text-slate-300" aria-hidden="true">
+                                                  ·
+                                                </span>
+                                                <span className="font-mono text-teal-800 tabular-nums">
+                                                  VS {item.variableSymbol}
+                                                </span>
+                                              </>
+                                            )}
                                           </div>
+
+                                          <p className="truncate text-xs text-slate-600">
+                                            {item.itemsPreview}
+                                          </p>
+
+                                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
+                                            <Clock className="h-3 w-3 text-slate-400 shrink-0" />
+                                            <span
+                                              className={
+                                                item.eetStatus === 'sent_immediate'
+                                                  ? 'font-semibold text-teal-700'
+                                                  : item.eetStatus === 'sent_delayed'
+                                                    ? 'font-semibold text-indigo-700'
+                                                    : item.eetStatus === 'pending_offline'
+                                                      ? 'font-semibold text-amber-700'
+                                                      : item.eetStatus === 'expired_offline'
+                                                        ? 'font-semibold text-rose-700'
+                                                        : 'text-slate-500'
+                                              }
+                                            >
+                                              {eetDeliveryStatusLabel(item.eetStatus)}
+                                            </span>
+                                            {item.eetRequested &&
+                                              item.eetStatus !== 'not_registered' && (
+                                                <span
+                                                  className={
+                                                    item.eetEnvironment === 'production'
+                                                      ? 'font-medium text-teal-800'
+                                                      : 'font-medium text-amber-700'
+                                                  }
+                                                >
+                                                  (
+                                                  {item.eetEnvironment === 'production'
+                                                    ? 'Ostré EET'
+                                                    : 'Testovací EET'}
+                                                  )
+                                                </span>
+                                              )}
+                                            {item.eetStatus === 'sent_immediate' && item.eetSentAt && (
+                                              <span className="text-slate-500">
+                                                v {formatTimeOnlyCs(item.eetSentAt)}
+                                              </span>
+                                            )}
+                                            {item.eetStatus === 'sent_delayed' && (
+                                              <span className="font-medium text-indigo-800">
+                                                Offline {formatDateTimeCs(item.eetGeneratedOfflineAt ?? item.createdAt)} →
+                                                Doposláno {formatDateTimeCs(item.eetSentAt)}
+                                              </span>
+                                            )}
+                                            {item.eetStatus === 'pending_offline' &&
+                                              item.eetGeneratedOfflineAt && (
+                                                <span className="text-amber-800">
+                                                  Offline od {formatDateTimeCs(item.eetGeneratedOfflineAt)}
+                                                </span>
+                                              )}
+                                            {item.eetStatus === 'expired_offline' && (
+                                              <span className="text-rose-800">
+                                                Vyřazeno po 48 h (neodesláno)
+                                              </span>
+                                            )}
+                                            {item.printedAt ? (
+                                              <span className="font-medium text-teal-700">
+                                                · Vytištěno
+                                              </span>
+                                            ) : (
+                                              <span className="text-slate-400">· Nevytištěno</span>
+                                            )}
+                                          </div>
+                                        </div>
+
+                                        <div className="flex items-center gap-2 shrink-0">
+                                          <div className="text-right">
+                                            <div
+                                              className={`font-mono text-sm font-bold tabular-nums ${
+                                                item.isStorno
+                                                  ? 'text-rose-700'
+                                                  : item.stornoedByReceiptNumber
+                                                    ? 'text-slate-400 line-through'
+                                                    : item.isSummaryOnly
+                                                      ? 'text-slate-500'
+                                                      : 'text-slate-950'
+                                              }`}
+                                            >
+                                              {formatCzk(item.totalAmount)}
+                                            </div>
+                                            {item.eetFik && (
+                                              <div className="font-mono text-[10px] text-slate-400">
+                                                FIK {item.eetFik.slice(0, 8)}…
+                                              </div>
+                                            )}
+                                          </div>
+                                          <ChevronRight className="h-4 w-4 text-slate-400" />
+                                        </div>
+                                      </button>
+
+                                      {stornoCheck.allowed && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setStornoModalReceipt(item)}
+                                          title="Stornovat účtenku a odeslat storno do EET (do 48 h)"
+                                          aria-label={`Stornovat doklad ${item.receiptNumber}`}
+                                          className="inline-flex h-9 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 shrink-0"
+                                        >
+                                          <Ban className="h-3.5 w-3.5" />
+                                          <span className="hidden sm:inline">Stornovat</span>
+                                        </button>
+                                      )}
+
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(reprintingId)}
+                                        onClick={() => void handleQuickReprint(item.id)}
+                                        title="Opakovaný tisk účtenky na WiFi tiskárně"
+                                        aria-label={`Znovu vytisknout doklad ${item.receiptNumber}`}
+                                        className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-50 shrink-0"
+                                      >
+                                        {reprintingId === item.id ? (
+                                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                        ) : (
+                                          <Printer className="h-3.5 w-3.5" />
                                         )}
-                                      </div>
-                                      <ChevronRight className="h-4 w-4 text-slate-400" />
+                                        <span className="hidden sm:inline">Tisk</span>
+                                      </button>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+
+                              {recState.total > DAY_RECEIPTS_PAGE_SIZE && (() => {
+                                const totalDayPages = Math.max(
+                                  1,
+                                  Math.ceil(recState.total / DAY_RECEIPTS_PAGE_SIZE)
+                                );
+                                return (
+                                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
+                                    <span className="tabular-nums">
+                                      Strana <strong>{recState.page}</strong> z{' '}
+                                      <strong>{totalDayPages}</strong> (po {DAY_RECEIPTS_PAGE_SIZE}, celkem{' '}
+                                      {recState.total} dokladů dne)
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={recState.loading || recState.page <= 1}
+                                        onClick={() =>
+                                          void loadDayReceipts(
+                                            day.date,
+                                            (recState.page - 2) * DAY_RECEIPTS_PAGE_SIZE,
+                                            false,
+                                            recState.filter
+                                          )
+                                        }
+                                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+                                      >
+                                        <ChevronLeft className="h-3.5 w-3.5" />
+                                        <span>Předchozí</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={recState.loading || recState.page >= totalDayPages}
+                                        onClick={() =>
+                                          void loadDayReceipts(
+                                            day.date,
+                                            recState.page * DAY_RECEIPTS_PAGE_SIZE,
+                                            false,
+                                            recState.filter
+                                          )
+                                        }
+                                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+                                      >
+                                        <span>Další</span>
+                                        <ChevronRight className="h-3.5 w-3.5" />
+                                      </button>
                                     </div>
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    disabled={Boolean(reprintingId)}
-                                    onClick={() => void handleQuickReprint(item.id)}
-                                    title="Opakovaný tisk účtenky na WiFi tiskárně"
-                                    aria-label={`Znovu vytisknout doklad ${item.receiptNumber}`}
-                                    className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-50 shrink-0"
-                                  >
-                                    {reprintingId === item.id ? (
-                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                    ) : (
-                                      <Printer className="h-3.5 w-3.5" />
-                                    )}
-                                    <span className="hidden sm:inline">Tisk</span>
-                                  </button>
-                                </li>
-                              ))}
-                            </ul>
-
-                            {recState.hasMore && (
-                              <div className="p-3 text-center">
-                                <button
-                                  type="button"
-                                  disabled={recState.loading}
-                                  onClick={() =>
-                                    loadDayReceipts(
-                                      day.date,
-                                      recState.items.length,
-                                      true,
-                                      recState.filter
-                                    )
-                                  }
-                                  className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                                >
-                                  {recState.loading
-                                    ? 'Načítám…'
-                                    : `Načíst další (${recState.total - recState.items.length} zbývá)`}
-                                </button>
-                              </div>
-                            )}
+                                  </div>
+                                );
+                              })()}
                             </>
                           );
                         })()}
@@ -1970,6 +2073,16 @@ export function AdminView({
             </div>
           </form>
         </div>
+      )}
+      {stornoModalReceipt && (
+        <StornoConfirmModal
+          receipt={stornoModalReceipt}
+          submitting={stornoSubmitting}
+          onConfirm={handleConfirmStornoModal}
+          onClose={() => {
+            if (!stornoSubmitting) setStornoModalReceipt(null);
+          }}
+        />
       )}
     </div>
   );

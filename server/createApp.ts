@@ -79,6 +79,7 @@ function parseReceiptFiltersQuery(query: Request['query']): ReceiptFilters {
   const rawEnv = typeof query.eetEnvironment === 'string' ? query.eetEnvironment : 'all';
   const rawStatus = typeof query.eetStatus === 'string' ? query.eetStatus : 'all';
   const rawPrinted = typeof query.printed === 'string' ? query.printed : 'all';
+  const rawStorno = typeof query.storno === 'string' ? query.storno : 'all';
   const rawDateFrom =
     typeof query.dateFrom === 'string' && isValidDate(query.dateFrom) ? query.dateFrom : '';
   const rawDateTo =
@@ -92,11 +93,16 @@ function parseReceiptFiltersQuery(query: Request['query']): ReceiptFilters {
 
   return {
     paymentMethod: rawPayment === 'cash' || rawPayment === 'qr' ? rawPayment : 'all',
-    eetEnvironment: rawEnv === 'playground' || rawEnv === 'production' ? rawEnv : 'all',
+    eetEnvironment:
+      rawEnv === 'playground' || rawEnv === 'production' || rawEnv === 'none' ? rawEnv : 'all',
     eetStatus: VALID_EET_STATUS_FILTERS.has(rawStatus as EetStatusFilter)
       ? (rawStatus as EetStatusFilter)
       : 'all',
     printed: rawPrinted === 'printed' || rawPrinted === 'unprinted' ? rawPrinted : 'all',
+    storno:
+      rawStorno === 'active' || rawStorno === 'stornoed' || rawStorno === 'storno_doc'
+        ? rawStorno
+        : 'all',
     dateFrom,
     dateTo,
   };
@@ -1354,7 +1360,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         typeof req.query.date === 'string' && isValidDate(req.query.date)
           ? req.query.date
           : new Date().toISOString().slice(0, 10);
-      const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 15));
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 100));
       const offset = Math.max(0, Number(req.query.offset) || 0);
       const eetFilter = typeof req.query.eetFilter === 'string' ? req.query.eetFilter : 'all';
       const filters = parseReceiptFiltersQuery(req.query);
@@ -1377,7 +1383,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     '/api/receipts/recent',
     requireAuth,
     asyncRoute(async (req, res) => {
-      const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 25));
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 100));
       const offset = Math.max(0, Number(req.query.offset) || 0);
       const search = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '';
       const filters = parseReceiptFiltersQuery(req.query);
@@ -1650,6 +1656,22 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         res.status(400).json({ error: 'Tuto účtenku již nelze stornovat.' });
         return;
       }
+      if (
+        original.eet.status !== 'sent_immediate' &&
+        original.eet.status !== 'sent_delayed'
+      ) {
+        res.status(400).json({
+          error:
+            'Storno lze provést pouze u účtenky, která již byla úspěšně odeslána do EET.',
+        });
+        return;
+      }
+      if (isReceiptEetExpired(original.createdAt)) {
+        res.status(400).json({
+          error: 'Storno účtenky lze provést nejpozději do 48 hodin (2 dny) od vystavení.',
+        });
+        return;
+      }
 
       const register = await store.getRegisterForSale(customer.id, original.registerId);
       const receiptNumber = await store.nextReceiptNumber(customer.id);
@@ -1671,7 +1693,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         createdAt,
         totalAmount: negTotal,
         vatBreakdown,
-        eetRequested: original.eet.requested,
+        eetRequested: true,
         firstSubmission: true,
       });
 
@@ -1727,12 +1749,12 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         }
       }
 
-      await store.updateReceipt(customer.id, original.id, (curr) => ({
+      const originalReceipt = await store.updateReceipt(customer.id, original.id, (curr) => ({
         ...curr,
         stornoedByReceiptNumber: receiptNumber,
       }));
 
-      res.status(201).json({ receipt: stornoReceipt });
+      res.status(201).json({ receipt: stornoReceipt, originalReceipt });
     })
   );
 
@@ -1944,13 +1966,28 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const filterSuffixParts: string[] = [];
       if (filters.paymentMethod !== 'all') filterSuffixParts.push(filters.paymentMethod);
       if (filters.eetEnvironment !== 'all') {
-        filterSuffixParts.push(filters.eetEnvironment === 'production' ? 'ostre' : 'test');
+        filterSuffixParts.push(
+          filters.eetEnvironment === 'production'
+            ? 'ostre'
+            : filters.eetEnvironment === 'none'
+              ? 'bez-eet'
+              : 'test'
+        );
       }
       if (filters.eetStatus !== 'all') {
         filterSuffixParts.push(filters.eetStatus);
       }
       if (filters.printed !== 'all') {
         filterSuffixParts.push(filters.printed === 'printed' ? 'tisteno' : 'netisteno');
+      }
+      if (filters.storno !== 'all') {
+        filterSuffixParts.push(
+          filters.storno === 'stornoed'
+            ? 'stornovane'
+            : filters.storno === 'storno_doc'
+              ? 'storno-doklady'
+              : 'nestornovane'
+        );
       }
       const periodPart =
         filters.dateFrom && filters.dateTo

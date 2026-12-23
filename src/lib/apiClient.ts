@@ -810,6 +810,9 @@ class ApiClient {
     if (filters.printed && filters.printed !== 'all') {
       qs.set('printed', filters.printed);
     }
+    if (filters.storno && filters.storno !== 'all') {
+      qs.set('storno', filters.storno);
+    }
     if (filters.dateFrom) {
       qs.set('dateFrom', filters.dateFrom);
     }
@@ -982,13 +985,28 @@ class ApiClient {
       filterSuffixParts.push(filters.paymentMethod);
     }
     if (filters?.eetEnvironment && filters.eetEnvironment !== 'all') {
-      filterSuffixParts.push(filters.eetEnvironment === 'production' ? 'ostre' : 'test');
+      filterSuffixParts.push(
+        filters.eetEnvironment === 'production'
+          ? 'ostre'
+          : filters.eetEnvironment === 'none'
+            ? 'bez-eet'
+            : 'test'
+      );
     }
     if (filters?.eetStatus && filters.eetStatus !== 'all') {
       filterSuffixParts.push(filters.eetStatus);
     }
     if (filters?.printed && filters.printed !== 'all') {
       filterSuffixParts.push(filters.printed === 'printed' ? 'tisteno' : 'netisteno');
+    }
+    if (filters?.storno && filters.storno !== 'all') {
+      filterSuffixParts.push(
+        filters.storno === 'stornoed'
+          ? 'stornovane'
+          : filters.storno === 'storno_doc'
+            ? 'storno-doklady'
+            : 'nestornovane'
+      );
     }
     const periodPart =
       filters?.dateFrom && filters?.dateTo
