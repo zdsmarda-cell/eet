@@ -12,6 +12,13 @@ import {
 import type { CategorySummary, CustomerProfile, ProductItem, VatRate } from '../types';
 import { apiClient } from '../lib/apiClient';
 import { formatCzk } from '../lib/format';
+import {
+  fieldControlClass,
+  localizeErrorMessage,
+  validateOptionalPrice,
+  validateRequired,
+  type FieldErrors,
+} from '../lib/validation';
 
 interface CatalogViewProps {
   customer: CustomerProfile;
@@ -39,6 +46,7 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
   const [catModal, setCatModal] = useState<{ mode: 'new' | 'edit'; id?: string; name: string } | null>(
     null
   );
+  const [catError, setCatError] = useState<string | null>(null);
 
   // Product modal state (Name + VAT Rate primary required; defaultPrice optional)
   const [prodModal, setProdModal] = useState<{
@@ -49,6 +57,7 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
     vatRate: VatRate;
     defaultPrice: string;
   } | null>(null);
+  const [prodErrors, setProdErrors] = useState<FieldErrors<'name' | 'defaultPrice'>>({});
 
   const fetchCategories = useCallback(async () => {
     setLoadingCats(true);
@@ -122,7 +131,13 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
 
   const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!catModal || !catModal.name.trim()) return;
+    if (!catModal) return;
+    const nameErr = validateRequired(catModal.name, 'Zadejte název kategorie.');
+    if (nameErr) {
+      setCatError(nameErr);
+      return;
+    }
+    setCatError(null);
     try {
       if (catModal.mode === 'new') {
         const created = await apiClient.createCategory(catModal.name.trim());
@@ -139,7 +154,7 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
       setCatModal(null);
       onCatalogChanged();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Chyba při ukládání kategorie.');
+      setCatError(localizeErrorMessage(err, 'Chyba při ukládání kategorie.'));
     }
   };
 
@@ -151,21 +166,29 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
       onCatalogChanged();
       onToast(`Kategorie „${cat.name}“ odstraněna.`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Nepodařilo se smazat kategorii.');
+      onToast(localizeErrorMessage(err, 'Nepodařilo se smazat kategorii.'));
     }
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!prodModal || !prodModal.name.trim()) return;
+    if (!prodModal) return;
+
+    const errors: FieldErrors<'name' | 'defaultPrice'> = {};
+    const nameErr = validateRequired(prodModal.name, 'Zadejte název položky.');
+    if (nameErr) errors.name = nameErr;
+    const priceErr = validateOptionalPrice(prodModal.defaultPrice);
+    if (priceErr) errors.defaultPrice = priceErr;
+
+    if (Object.keys(errors).length > 0) {
+      setProdErrors(errors);
+      return;
+    }
+    setProdErrors({});
 
     let parsedPrice: number | null = null;
     if (prodModal.defaultPrice.trim() !== '') {
       const n = Number(prodModal.defaultPrice.replace(',', '.'));
-      if (!Number.isFinite(n) || n < 0) {
-        onToast('Zadejte platnou cenu nebo pole ponechte prázdné.');
-        return;
-      }
       parsedPrice = Math.round(n * 100) / 100;
     }
 
@@ -195,7 +218,7 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
       ]);
       onCatalogChanged();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Nepodařilo se uložit položku.');
+      onToast(localizeErrorMessage(err, 'Nepodařilo se uložit položku.'));
     }
   };
 
@@ -227,7 +250,10 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
 
         <button
           type="button"
-          onClick={() => setCatModal({ mode: 'new', name: '' })}
+          onClick={() => {
+            setCatError(null);
+            setCatModal({ mode: 'new', name: '' });
+          }}
           className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-teal-800 whitespace-nowrap"
         >
           <FolderPlus className="h-4 w-4" />
@@ -245,7 +271,10 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
           <p className="text-sm font-medium text-slate-700">Zatím nejsou vytvořeny žádné kategorie.</p>
           <button
             type="button"
-            onClick={() => setCatModal({ mode: 'new', name: '' })}
+            onClick={() => {
+              setCatError(null);
+              setCatModal({ mode: 'new', name: '' });
+            }}
             className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-4 text-xs font-semibold text-white hover:bg-teal-800"
           >
             <FolderPlus className="h-4 w-4" />
@@ -293,15 +322,16 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        setProdErrors({});
                         setProdModal({
                           mode: 'new',
                           categoryId: cat.id,
                           name: '',
                           vatRate: customer.isVatPayer ? 12 : 0,
                           defaultPrice: '',
-                        })
-                      }
+                        });
+                      }}
                       className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
                     >
                       <Plus className="h-3.5 w-3.5" />
@@ -309,9 +339,10 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setCatModal({ mode: 'edit', id: cat.id, name: cat.name })
-                      }
+                      onClick={() => {
+                        setCatError(null);
+                        setCatModal({ mode: 'edit', id: cat.id, name: cat.name });
+                      }}
                       aria-label={`Přejmenovat kategorii ${cat.name}`}
                       className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50"
                     >
@@ -368,7 +399,8 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
                               <div className="flex items-center gap-1.5 shrink-0">
                                 <button
                                   type="button"
-                                  onClick={() =>
+                                  onClick={() => {
+                                    setProdErrors({});
                                     setProdModal({
                                       mode: 'edit',
                                       id: prod.id,
@@ -377,8 +409,8 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
                                       vatRate: prod.vatRate,
                                       defaultPrice:
                                         prod.defaultPrice !== null ? String(prod.defaultPrice) : '',
-                                    })
-                                  }
+                                    });
+                                  }}
                                   aria-label={`Upravit ${prod.name}`}
                                   className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                                 >
@@ -435,6 +467,7 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
         >
           <form
             onSubmit={handleSaveCategory}
+            noValidate
             className="w-full max-w-sm overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl pb-safe"
           >
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
@@ -452,17 +485,28 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
             <div className="space-y-4 p-5">
               <div>
                 <label htmlFor="cat-name" className="block text-xs font-semibold text-slate-700">
-                  Název kategorie
+                  Název kategorie *
                 </label>
                 <input
                   id="cat-name"
                   type="text"
-                  required
+                  aria-invalid={Boolean(catError)}
                   value={catModal.name}
-                  onChange={(e) => setCatModal({ ...catModal, name: e.target.value })}
+                  onChange={(e) => {
+                    setCatModal({ ...catModal, name: e.target.value });
+                    if (catError) setCatError(null);
+                  }}
                   placeholder="např. Gril, Nápoje, Ovoce a zelenina"
-                  className="mt-1.5 min-h-[46px] w-full rounded-xl border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                  className={fieldControlClass(
+                    Boolean(catError),
+                    'mt-1.5 min-h-[46px] w-full rounded-xl border px-3.5 text-sm focus:outline-none'
+                  )}
                 />
+                {catError && (
+                  <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                    {catError}
+                  </p>
+                )}
               </div>
               <div className="flex gap-2">
                 <button
@@ -496,6 +540,7 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
         >
           <form
             onSubmit={handleSaveProduct}
+            noValidate
             className="w-full max-w-md overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl pb-safe"
           >
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
@@ -514,17 +559,30 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
             <div className="space-y-4 p-5">
               <div>
                 <label htmlFor="prod-name" className="block text-xs font-semibold text-slate-700">
-                  Název položky (povinné)
+                  Název položky (povinné) *
                 </label>
                 <input
                   id="prod-name"
                   type="text"
-                  required
+                  aria-invalid={Boolean(prodErrors.name)}
                   value={prodModal.name}
-                  onChange={(e) => setProdModal({ ...prodModal, name: e.target.value })}
+                  onChange={(e) => {
+                    setProdModal({ ...prodModal, name: e.target.value });
+                    if (prodErrors.name) {
+                      setProdErrors((prev) => ({ ...prev, name: undefined }));
+                    }
+                  }}
                   placeholder="např. Domácí klobása / Vážené ovoce"
-                  className="mt-1.5 min-h-[46px] w-full rounded-xl border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                  className={fieldControlClass(
+                    Boolean(prodErrors.name),
+                    'mt-1.5 min-h-[46px] w-full rounded-xl border px-3.5 text-sm focus:outline-none'
+                  )}
                 />
+                {prodErrors.name && (
+                  <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                    {prodErrors.name}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -560,15 +618,27 @@ export function CatalogView({ customer, onCatalogChanged, onToast }: CatalogView
                 </label>
                 <input
                   id="prod-price"
-                  type="number"
+                  type="text"
                   inputMode="decimal"
-                  step="0.01"
-                  min="0"
+                  aria-invalid={Boolean(prodErrors.defaultPrice)}
                   value={prodModal.defaultPrice}
-                  onChange={(e) => setProdModal({ ...prodModal, defaultPrice: e.target.value })}
+                  onChange={(e) => {
+                    setProdModal({ ...prodModal, defaultPrice: e.target.value });
+                    if (prodErrors.defaultPrice) {
+                      setProdErrors((prev) => ({ ...prev, defaultPrice: undefined }));
+                    }
+                  }}
                   placeholder="Nechte prázdné pro ruční zadání při prodeji"
-                  className="mt-1.5 min-h-[46px] w-full rounded-xl border border-slate-300 px-3.5 font-mono text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                  className={fieldControlClass(
+                    Boolean(prodErrors.defaultPrice),
+                    'mt-1.5 min-h-[46px] w-full rounded-xl border px-3.5 font-mono text-sm focus:outline-none'
+                  )}
                 />
+                {prodErrors.defaultPrice && (
+                  <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                    {prodErrors.defaultPrice}
+                  </p>
+                )}
               </div>
 
               <div className="flex gap-2 pt-1">

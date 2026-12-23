@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS customers (
   auto_print         TINYINT(1)   NOT NULL DEFAULT 1,
   receipt_seq_year   INT          NOT NULL DEFAULT 2026,
   receipt_seq_num    INT          NOT NULL DEFAULT 0,
+  last_login_at      DATETIME(3)  NULL,
   created_at         DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at         DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci;

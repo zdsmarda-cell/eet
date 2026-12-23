@@ -18,21 +18,17 @@ import type {
   UserRole,
   VatRate,
 } from '../src/types.ts';
-import { CERT_ENCRYPTION_KEY, hashPassword, sha256Hex } from './auth.ts';
+import { hashPassword, sha256Hex } from './auth.ts';
 import type { RuntimeConfig } from './config.ts';
+import {
+  decryptCertificatePayload,
+  encryptCertificatePayload,
+  type StoredCertificateSecret,
+} from './eetCrypto.ts';
 import { calculateVatBreakdownServer } from './eetEngine.ts';
 import type { DataStore, StoredCustomerAuth } from './dataStore.ts';
 
 type SqlParam = string | number | boolean | null;
-
-function encryptCertificatePayload(rawBase64: string, passphrase: string): string {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', CERT_ENCRYPTION_KEY, iv);
-  const payload = JSON.stringify({ data: rawBase64, hasPass: Boolean(passphrase) });
-  const encrypted = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
-}
 
 function toIso(val: unknown): string {
   if (val instanceof Date) return val.toISOString();
@@ -93,6 +89,7 @@ function mapCustomerRow(row: RowDataPacket): CustomerProfile {
         ? row.diacritics_mode
         : 'ascii',
     autoPrintOnSale: Boolean(row.auto_print),
+    lastLoginAt: row.last_login_at ? toIso(row.last_login_at) : null,
     createdAt: toIso(row.created_at),
   };
 }
@@ -141,6 +138,7 @@ const SCHEMA_STATEMENTS = [
     auto_print TINYINT(1) NOT NULL DEFAULT 1,
     receipt_seq_year INT NOT NULL DEFAULT 2026,
     receipt_seq_num INT NOT NULL DEFAULT 0,
+    last_login_at DATETIME(3) NULL,
     created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci`,
@@ -286,9 +284,12 @@ export class MariaDbRepository implements DataStore {
       for (const ddl of SCHEMA_STATEMENTS) {
         await conn.execute(ddl);
       }
-      // Idempotent upgrade for existing production MariaDB tables created before roles were added
+      // Idempotent upgrades for existing production MariaDB tables
       await conn.execute(
         "ALTER TABLE customers ADD COLUMN IF NOT EXISTS role ENUM('admin', 'user') NOT NULL DEFAULT 'user' AFTER password_hash"
+      );
+      await conn.execute(
+        'ALTER TABLE customers ADD COLUMN IF NOT EXISTS last_login_at DATETIME(3) NULL AFTER receipt_seq_num'
       );
       // Ensure default admin account exists when no admin is present yet
       const [admRows] = await conn.execute<RowDataPacket[]>(
@@ -363,16 +364,30 @@ export class MariaDbRepository implements DataStore {
     return Number(rows[0]?.cnt ?? 0);
   }
 
+  async recordCustomerLogin(customerId: string): Promise<void> {
+    const nowSql = toMysqlDateTime(new Date().toISOString())!;
+    await this.pool.execute('UPDATE customers SET last_login_at = ? WHERE id = ?', [
+      nowSql,
+      customerId,
+    ]);
+  }
+
   async listCustomers(): Promise<AdminUserItem[]> {
     const [rows] = await this.pool.execute<RowDataPacket[]>(
       `SELECT c.*,
-              (SELECT COUNT(*) FROM registers r WHERE r.customer_id = c.id) AS registers_count
+              (SELECT COUNT(*) FROM registers r WHERE r.customer_id = c.id) AS registers_count,
+              (SELECT COUNT(*) FROM receipts rc WHERE rc.customer_id = c.id AND rc.eet_requested = 1) AS receipts_with_eet_count,
+              (SELECT COUNT(*) FROM receipts rc WHERE rc.customer_id = c.id AND rc.eet_requested = 0) AS receipts_without_eet_count,
+              (SELECT COUNT(*) FROM receipts rc WHERE rc.customer_id = c.id AND rc.printed_at IS NOT NULL) AS printed_receipts_count
        FROM customers c
        ORDER BY c.created_at ASC`
     );
     return rows.map((r) => ({
       ...mapCustomerRow(r),
       registersCount: Number(r.registers_count ?? 0),
+      receiptsWithEetCount: Number(r.receipts_with_eet_count ?? 0),
+      receiptsWithoutEetCount: Number(r.receipts_without_eet_count ?? 0),
+      printedReceiptsCount: Number(r.printed_receipts_count ?? 0),
     }));
   }
 
@@ -587,6 +602,19 @@ export class MariaDbRepository implements DataStore {
       active: true,
       createdAt: new Date().toISOString(),
     };
+  }
+
+  async getRegisterCertificateSecret(
+    customerId: string,
+    registerId: string
+  ): Promise<StoredCertificateSecret | null> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT cert_encrypted_blob FROM registers WHERE id = ? AND customer_id = ? LIMIT 1',
+      [registerId, customerId]
+    );
+    const blob = rows[0]?.cert_encrypted_blob;
+    if (typeof blob !== 'string' || !blob) return null;
+    return decryptCertificatePayload(blob);
   }
 
   async createRegister(params: {

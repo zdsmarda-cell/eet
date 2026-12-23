@@ -1,27 +1,68 @@
 import { useState } from 'react';
-import { Lock, LogIn } from 'lucide-react';
+import { LogIn } from 'lucide-react';
 import type { AuthSession } from '../types';
 import { apiClient } from '../lib/apiClient';
+import {
+  fieldControlClass,
+  localizeErrorMessage,
+  validateEmail,
+  validatePassword,
+  type FieldErrors,
+} from '../lib/validation';
 
 interface AuthViewProps {
   onAuthenticated: (session: AuthSession) => void;
 }
 
+type LoginField = 'email' | 'password';
+
 export function AuthView({ onAuthenticated }: AuthViewProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors<LoginField>>({});
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const clearFieldError = (field: LoginField) => {
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    if (formError) setFormError(null);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setFormError(null);
+
+    const errors: FieldErrors<LoginField> = {};
+    const emailErr = validateEmail(email);
+    if (emailErr) errors.email = emailErr;
+    const passErr = validatePassword(password, { required: true, minLength: 5 });
+    if (passErr) errors.password = passErr;
+
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      return;
+    }
+
+    setFieldErrors({});
     setLoading(true);
     try {
-      const session = await apiClient.login(email, password);
+      const session = await apiClient.login(email.trim(), password);
       onAuthenticated(session);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Přihlášení se nezdařilo.');
+      const msg = localizeErrorMessage(err, 'Přihlášení se nezdařilo. Zkuste to prosím znovu.');
+      if (msg.toLowerCase().includes('neplatný e-mail nebo heslo')) {
+        setFieldErrors({
+          email: 'Zkontrolujte přihlašovací e-mail.',
+          password: 'Neplatný e-mail nebo heslo.',
+        });
+      } else {
+        setFormError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -47,10 +88,13 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
             </h1>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-4 p-5">
-            {error && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
-                {error}
+          <form onSubmit={handleSubmit} noValidate className="space-y-4 p-5">
+            {formError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800"
+              >
+                {formError}
               </div>
             )}
 
@@ -61,13 +105,25 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               <input
                 id="auth-email"
                 type="email"
-                required
                 autoComplete="email"
+                aria-invalid={Boolean(fieldErrors.email)}
+                aria-describedby={fieldErrors.email ? 'auth-email-err' : undefined}
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  clearFieldError('email');
+                }}
                 placeholder="provozovna@domena.cz"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                className={fieldControlClass(
+                  Boolean(fieldErrors.email),
+                  'mt-1 min-h-[44px] w-full rounded-xl border px-3.5 text-sm focus:outline-none'
+                )}
               />
+              {fieldErrors.email && (
+                <p id="auth-email-err" role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                  {fieldErrors.email}
+                </p>
+              )}
             </div>
 
             <div>
@@ -77,14 +133,29 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               <input
                 id="auth-password"
                 type="password"
-                required
-                minLength={5}
                 autoComplete="current-password"
+                aria-invalid={Boolean(fieldErrors.password)}
+                aria-describedby={fieldErrors.password ? 'auth-password-err' : undefined}
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  clearFieldError('password');
+                }}
                 placeholder="Zadejte heslo"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                className={fieldControlClass(
+                  Boolean(fieldErrors.password),
+                  'mt-1 min-h-[44px] w-full rounded-xl border px-3.5 text-sm focus:outline-none'
+                )}
               />
+              {fieldErrors.password && (
+                <p
+                  id="auth-password-err"
+                  role="alert"
+                  className="mt-1 text-xs font-medium text-rose-700"
+                >
+                  {fieldErrors.password}
+                </p>
+              )}
             </div>
 
             <button
@@ -94,16 +165,6 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
             >
               {loading ? 'Ověřuji…' : 'Přihlásit se do pokladny'}
             </button>
-
-            <div className="space-y-1.5 pt-1 text-center text-[11px] text-slate-500">
-              <div className="flex items-center justify-center gap-1.5">
-                <Lock className="h-3.5 w-3.5 text-slate-400" />
-                <span>Zabezpečeno obnovitelným JWT tokenem (platnost 24 hodin)</span>
-              </div>
-              <p className="text-slate-400">
-                Nové uživatelské účty zakládá výhradně administrátor v administraci.
-              </p>
-            </div>
           </form>
         </div>
       </div>

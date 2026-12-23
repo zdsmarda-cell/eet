@@ -25,6 +25,7 @@ import type {
 import { apiClient } from '../lib/apiClient';
 import { formatCzk, formatCzkFixed } from '../lib/format';
 import { buildSpaydPayload, isValidCzechIban } from '../lib/spayd';
+import { fieldControlClass } from '../lib/validation';
 import { QrCanvas } from './QrCanvas';
 
 interface PosViewProps {
@@ -245,16 +246,24 @@ export function PosView({
     ) / 100;
   }, [cart, hasAnyPricedItem]);
 
+  const cashInvalidFormat =
+    paymentMethod === 'cash' &&
+    totalAmount !== null &&
+    cashInput.trim() !== '' &&
+    (!Number.isFinite(Number(cashInput.replace(',', '.'))) ||
+      Number(cashInput.replace(',', '.')) < 0);
+
   const parsedCash = useMemo(() => {
     if (totalAmount === null) return 0;
     const n = Number(cashInput.replace(',', '.'));
-    return Number.isFinite(n) && n > 0 ? n : totalAmount;
+    return Number.isFinite(n) && n >= 0 ? n : totalAmount;
   }, [cashInput, totalAmount]);
 
   const cashInsufficient =
     paymentMethod === 'cash' &&
     totalAmount !== null &&
     cashInput.trim() !== '' &&
+    !cashInvalidFormat &&
     parsedCash < totalAmount;
 
   const liveSpaydPayload = useMemo(() => {
@@ -448,19 +457,27 @@ export function PosView({
               <div className="flex items-center gap-1.5">
                 <input
                   id="cart-cash"
-                  type="number"
+                  type="text"
                   inputMode="decimal"
+                  aria-invalid={Boolean(cashInvalidFormat || cashInsufficient)}
                   placeholder={String(totalAmount)}
                   value={cashInput}
                   onChange={(e) => setCashInput(e.target.value)}
-                  className="w-24 rounded-lg border border-slate-300 bg-white px-2 py-1 text-right font-mono text-sm font-semibold tabular-nums focus:border-teal-700 focus:outline-none"
+                  className={fieldControlClass(
+                    Boolean(cashInvalidFormat || cashInsufficient),
+                    'w-24 rounded-lg border px-2 py-1 text-right font-mono text-sm font-semibold tabular-nums focus:outline-none'
+                  )}
                 />
                 <span className="text-xs text-slate-500">Kč</span>
               </div>
             </div>
-            {cashInsufficient ? (
-              <p className="text-xs font-medium text-rose-700">
-                Chybí {formatCzk(totalAmount - parsedCash)}
+            {cashInvalidFormat ? (
+              <p role="alert" className="text-xs font-medium text-rose-700">
+                Zadejte platnou nezápornou částku v Kč.
+              </p>
+            ) : cashInsufficient ? (
+              <p role="alert" className="text-xs font-medium text-rose-700">
+                Přijatá hotovost je nižší než celková cena (chybí {formatCzk(totalAmount - parsedCash)}).
               </p>
             ) : (
               cashInput.trim() !== '' && (
@@ -493,7 +510,7 @@ export function PosView({
 
         <button
           type="button"
-          disabled={cart.length === 0 || submitting || cashInsufficient}
+          disabled={cart.length === 0 || submitting || cashInsufficient || cashInvalidFormat}
           onClick={handleCheckoutCart}
           className="flex min-h-[50px] w-full items-center justify-center rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:bg-slate-300 disabled:text-slate-500"
         >

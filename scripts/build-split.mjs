@@ -63,6 +63,7 @@ const bePkg = {
     exceljs: rootPkg.dependencies.exceljs,
     express: rootPkg.dependencies.express,
     mysql2: rootPkg.dependencies.mysql2,
+    'node-forge': rootPkg.dependencies['node-forge'],
   },
 };
 
@@ -89,7 +90,7 @@ SSL_CERT_PATH=/etc/apache2/ssl/impossible_cz.csr
 # Volitelné: řetězec certifikační autority (CA bundle)
 SSL_CA_PATH=
 
-# Tajný klíč pro podepisování 24h JWT a šifrování EET certifikátů (min. 32 znaků)
+# Tajný klíč pro podepisování 1h JWT / 24h relací a šifrování EET certifikátů (min. 32 znaků)
 JWT_SECRET=
 
 # Povolená doména FE (např. https://impossible.cz), prázdné = povolí origin volajícího

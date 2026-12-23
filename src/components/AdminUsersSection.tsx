@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowRight,
   CheckCircle2,
+  Clock,
   KeyRound,
   Loader2,
   MonitorSmartphone,
   Pencil,
   Plus,
+  Printer,
+  RefreshCw,
   Save,
   ShieldAlert,
   ShieldCheck,
@@ -26,11 +30,23 @@ import type {
 } from '../types';
 import { apiClient } from '../lib/apiClient';
 import { formatCzechAddress, formatDateTimeCs } from '../lib/format';
+import {
+  fieldControlClass,
+  localizeErrorMessage,
+  validateEmail,
+  validateIco,
+  validateOptionalIban,
+  validateOptionalUrl,
+  validatePassword,
+  validateRequired,
+  type FieldErrors,
+} from '../lib/validation';
 
 interface AdminUsersSectionProps {
   currentCustomer: CustomerProfile;
   onSelfUpdated: (updated: CustomerProfile) => void;
   onSelfRegistersChanged: () => Promise<void>;
+  onImpersonateUser?: (user: AdminUserItem) => Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -118,32 +134,72 @@ interface RegisterEditorState {
   removeCertificate: boolean;
 }
 
+type CreateField = 'email' | 'password' | 'stallName' | 'ico';
+type EditField = 'email' | 'newPassword' | 'stallName' | 'ico' | 'iban' | 'eetCustomUrl';
+type RegField = 'name' | 'idProvoz' | 'idPokl' | 'certificate';
+
 export function AdminUsersSection({
   currentCustomer,
   onSelfUpdated,
   onSelfRegistersChanged,
+  onImpersonateUser,
   onToast,
 }: AdminUsersSectionProps) {
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [switchingUserId, setSwitchingUserId] = useState<string | null>(null);
 
   // Create user modal
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm, setCreateForm] = useState<CreateUserFormState>(EMPTY_CREATE_FORM);
+  const [createErrors, setCreateErrors] = useState<FieldErrors<CreateField>>({});
+  const [createFormError, setCreateFormError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
   // Edit user modal (full profile + EET + registers & EET certificates)
   const [editForm, setEditForm] = useState<EditUserFormState | null>(null);
+  const [editErrors, setEditErrors] = useState<FieldErrors<EditField>>({});
+  const [editFormError, setEditFormError] = useState<string | null>(null);
   const [editSubTab, setEditSubTab] = useState<'profile' | 'registers'>('profile');
   const [savingEdit, setSavingEdit] = useState(false);
   const [userRegisters, setUserRegisters] = useState<RegisterItem[]>([]);
   const [loadingRegs, setLoadingRegs] = useState(false);
   const [regEditor, setRegEditor] = useState<RegisterEditorState | null>(null);
+  const [regErrors, setRegErrors] = useState<FieldErrors<RegField>>({});
   const [savingReg, setSavingReg] = useState(false);
 
   // Delete confirmation state
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const clearCreateErr = (field: CreateField) => {
+    setCreateErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    if (createFormError) setCreateFormError(null);
+  };
+
+  const clearEditErr = (field: EditField) => {
+    setEditErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    if (editFormError) setEditFormError(null);
+  };
+
+  const clearRegErr = (field: RegField) => {
+    setRegErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -151,7 +207,7 @@ export function AdminUsersSection({
       const list = await apiClient.adminListUsers();
       setUsers(list);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Nepodařilo se načíst seznam uživatelů.');
+      onToast(localizeErrorMessage(err, 'Nepodařilo se načíst seznam uživatelů.'));
     } finally {
       setLoading(false);
     }
@@ -168,7 +224,7 @@ export function AdminUsersSection({
         const list = await apiClient.adminListUserRegisters(userId);
         setUserRegisters(list);
       } catch (err) {
-        onToast(err instanceof Error ? err.message : 'Nepodařilo se načíst pokladny uživatele.');
+        onToast(localizeErrorMessage(err, 'Nepodařilo se načíst pokladny uživatele.'));
       } finally {
         setLoadingRegs(false);
       }
@@ -202,13 +258,37 @@ export function AdminUsersSection({
       receiptFooter: u.receiptFooter,
       paperWidth: u.paperWidth,
     });
+    setEditErrors({});
+    setEditFormError(null);
     setEditSubTab(initialTab);
     setRegEditor(null);
+    setRegErrors({});
     void loadTargetRegisters(u.id);
   };
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    setCreateFormError(null);
+
+    const errors: FieldErrors<CreateField> = {};
+    const emailErr = validateEmail(createForm.email);
+    if (emailErr) errors.email = emailErr;
+    const passErr = validatePassword(createForm.password, { required: true, minLength: 5 });
+    if (passErr) errors.password = passErr;
+    const stallErr = validateRequired(
+      createForm.stallName,
+      'Zadejte název společnosti nebo provozovny.'
+    );
+    if (stallErr) errors.stallName = stallErr;
+    const icoErr = validateIco(createForm.ico, true);
+    if (icoErr) errors.ico = icoErr;
+
+    if (Object.keys(errors).length > 0) {
+      setCreateErrors(errors);
+      return;
+    }
+
+    setCreateErrors({});
     setCreating(true);
     try {
       const created = await apiClient.adminCreateUser({
@@ -217,7 +297,7 @@ export function AdminUsersSection({
         role: createForm.role,
         stallName: createForm.stallName.trim(),
         ownerName: createForm.ownerName.trim(),
-        ico: createForm.ico.trim(),
+        ico: createForm.ico.replace(/\s+/g, ''),
         dic: createForm.dic.trim(),
         street: createForm.street.trim(),
         houseNumber: createForm.houseNumber.trim(),
@@ -228,12 +308,18 @@ export function AdminUsersSection({
       });
       setUsers((prev) => [...prev, created]);
       setCreateForm(EMPTY_CREATE_FORM);
+      setCreateErrors({});
       setCreateOpen(false);
       onToast(
         `Uživatel ${created.email} (${created.role === 'admin' ? 'Administrátor' : 'Uživatel'}) byl vytvořen.`
       );
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Nepodařilo se vytvořit uživatele.');
+      const msg = localizeErrorMessage(err, 'Nepodařilo se vytvořit uživatele.');
+      if (msg.toLowerCase().includes('e-mail')) {
+        setCreateErrors({ email: msg });
+      } else {
+        setCreateFormError(msg);
+      }
     } finally {
       setCreating(false);
     }
@@ -242,6 +328,31 @@ export function AdminUsersSection({
   const handleSaveEditUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editForm) return;
+    setEditFormError(null);
+
+    const errors: FieldErrors<EditField> = {};
+    const emailErr = validateEmail(editForm.email);
+    if (emailErr) errors.email = emailErr;
+    const passErr = validatePassword(editForm.newPassword, { required: false, minLength: 5 });
+    if (passErr) errors.newPassword = passErr;
+    const stallErr = validateRequired(
+      editForm.stallName,
+      'Zadejte název společnosti nebo provozovny.'
+    );
+    if (stallErr) errors.stallName = stallErr;
+    const icoErr = validateIco(editForm.ico, false);
+    if (icoErr) errors.ico = icoErr;
+    const ibanErr = validateOptionalIban(editForm.iban);
+    if (ibanErr) errors.iban = ibanErr;
+    const urlErr = validateOptionalUrl(editForm.eetCustomUrl);
+    if (urlErr) errors.eetCustomUrl = urlErr;
+
+    if (Object.keys(errors).length > 0) {
+      setEditErrors(errors);
+      return;
+    }
+
+    setEditErrors({});
     setSavingEdit(true);
     try {
       const updated = await apiClient.adminUpdateUser(editForm.id, {
@@ -250,7 +361,7 @@ export function AdminUsersSection({
         password: editForm.newPassword ? editForm.newPassword : undefined,
         stallName: editForm.stallName.trim(),
         ownerName: editForm.ownerName.trim(),
-        ico: editForm.ico.trim(),
+        ico: editForm.ico.replace(/\s+/g, ''),
         dic: editForm.dic.trim(),
         street: editForm.street.trim(),
         houseNumber: editForm.houseNumber.trim(),
@@ -276,7 +387,12 @@ export function AdminUsersSection({
       setEditForm((prev) => (prev ? { ...prev, newPassword: '' } : null));
       onToast(`Údaje uživatele ${updated.email} byly uloženy.`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Nepodařilo se uložit změny uživatele.');
+      const msg = localizeErrorMessage(err, 'Nepodařilo se uložit změny uživatele.');
+      if (msg.toLowerCase().includes('e-mail')) {
+        setEditErrors({ email: msg });
+      } else {
+        setEditFormError(msg);
+      }
     } finally {
       setSavingEdit(false);
     }
@@ -290,7 +406,7 @@ export function AdminUsersSection({
       setConfirmDeleteId(null);
       onToast(`Uživatel ${u.email} byl odstraněn.`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Nepodařilo se odstranit uživatele.');
+      onToast(localizeErrorMessage(err, 'Nepodařilo se odstranit uživatele.'));
     } finally {
       setDeletingId(null);
     }
@@ -301,8 +417,12 @@ export function AdminUsersSection({
   const handleCertFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !regEditor) return;
+    clearRegErr('certificate');
     if (file.size > 1_000_000) {
-      onToast('Soubor certifikátu nesmí přesáhnout 1 MB.');
+      setRegErrors((prev) => ({
+        ...prev,
+        certificate: 'Soubor certifikátu nesmí přesáhnout 1 MB.',
+      }));
       return;
     }
     try {
@@ -314,20 +434,38 @@ export function AdminUsersSection({
         removeCertificate: false,
       });
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Chyba čtení souboru certifikátu.');
+      setRegErrors((prev) => ({
+        ...prev,
+        certificate: localizeErrorMessage(err, 'Nepodařilo se přečíst soubor certifikátu.'),
+      }));
     }
   };
 
   const handleSaveUserRegister = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editForm || !regEditor || !regEditor.name.trim()) return;
+    if (!editForm || !regEditor) return;
+
+    const errors: FieldErrors<RegField> = {};
+    const nameErr = validateRequired(regEditor.name, 'Zadejte název pokladny.');
+    if (nameErr) errors.name = nameErr;
+    const provErr = validateRequired(regEditor.idProvoz, 'Zadejte ID provozovny (např. 11).');
+    if (provErr) errors.idProvoz = provErr;
+    const poklErr = validateRequired(regEditor.idPokl, 'Zadejte ID pokladny (např. POKL-01).');
+    if (poklErr) errors.idPokl = poklErr;
+
+    if (Object.keys(errors).length > 0) {
+      setRegErrors(errors);
+      return;
+    }
+
+    setRegErrors({});
     setSavingReg(true);
     try {
       if (regEditor.mode === 'new') {
         await apiClient.adminCreateUserRegister(editForm.id, {
           name: regEditor.name.trim(),
-          idProvoz: regEditor.idProvoz.trim() || '11',
-          idPokl: regEditor.idPokl.trim() || 'POKL-01',
+          idProvoz: regEditor.idProvoz.trim(),
+          idPokl: regEditor.idPokl.trim(),
           certificateFileName: regEditor.certFileName,
           certificateBase64: regEditor.certBase64,
           certificatePassphrase: regEditor.certPassphrase,
@@ -336,8 +474,8 @@ export function AdminUsersSection({
       } else if (regEditor.id) {
         await apiClient.adminUpdateUserRegister(editForm.id, regEditor.id, {
           name: regEditor.name.trim(),
-          idProvoz: regEditor.idProvoz.trim() || '11',
-          idPokl: regEditor.idPokl.trim() || 'POKL-01',
+          idProvoz: regEditor.idProvoz.trim(),
+          idPokl: regEditor.idPokl.trim(),
           certificateFileName: regEditor.certFileName ?? undefined,
           certificateBase64: regEditor.certBase64 ?? undefined,
           certificatePassphrase: regEditor.certPassphrase,
@@ -352,7 +490,7 @@ export function AdminUsersSection({
         await onSelfRegistersChanged();
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Nepodařilo se uložit pokladnu uživatele.');
+      onToast(localizeErrorMessage(err, 'Nepodařilo se uložit pokladnu uživatele.'));
     } finally {
       setSavingReg(false);
     }
@@ -369,35 +507,102 @@ export function AdminUsersSection({
       }
       onToast(`Pokladna „${reg.name}“ byla odstraněna.`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Nepodařilo se odstranit pokladnu.');
+      onToast(localizeErrorMessage(err, 'Nepodařilo se odstranit pokladnu.'));
+    }
+  };
+
+  const totals = users.reduce(
+    (acc, u) => ({
+      registers: acc.registers + u.registersCount,
+      eet: acc.eet + u.receiptsWithEetCount,
+      nonEet: acc.nonEet + u.receiptsWithoutEetCount,
+      printed: acc.printed + u.printedReceiptsCount,
+    }),
+    { registers: 0, eet: 0, nonEet: 0, printed: 0 }
+  );
+
+  const handleSwitchIntoProfile = async (u: AdminUserItem) => {
+    if (!onImpersonateUser || switchingUserId) return;
+    setSwitchingUserId(u.id);
+    try {
+      await onImpersonateUser(u);
+    } finally {
+      setSwitchingUserId(null);
     }
   };
 
   return (
-    <section className="space-y-4">
+    <section className="space-y-5">
       {/* Header row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-base font-bold text-slate-950">
-            Správa uživatelů a oprávnění
-          </h2>
+          <h1 className="font-display text-xl font-bold text-slate-950">
+            Přehled uživatelů a zákazníků
+          </h1>
           <p className="text-xs text-slate-500">
-            Administrátor může zakládat účty (role Admin / Uživatel) a upravovat všechny údaje,
-            EET prostředí i pokladny s certifikáty ostatních uživatelů.
+            Přehled všech účtů se statistikami pokladen, EET dokladů a Bluetooth tisku. Kliknutím na
+            „Přepnout do profilu“ vstoupíte přímo do pohledu daného zákazníka.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setCreateForm(EMPTY_CREATE_FORM);
-            setCreateOpen(true);
-          }}
-          className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-4 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
-        >
-          <UserPlus className="h-4 w-4 shrink-0" />
-          <span>Nový uživatel</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadUsers()}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Obnovit</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCreateForm(EMPTY_CREATE_FORM);
+              setCreateErrors({});
+              setCreateFormError(null);
+              setCreateOpen(true);
+            }}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-4 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+          >
+            <UserPlus className="h-4 w-4 shrink-0" />
+            <span>Nový zákazník</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Aggregate KPI strip */}
+      <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-5">
+        <div>
+          <div className="text-[11px] font-medium text-slate-500">Uživatelů celkem</div>
+          <div className="mt-0.5 font-mono text-xl font-bold text-slate-950 tabular-nums">
+            {users.length}
+          </div>
+        </div>
+        <div>
+          <div className="text-[11px] font-medium text-slate-500">Pokladen</div>
+          <div className="mt-0.5 font-mono text-xl font-bold text-slate-950 tabular-nums">
+            {totals.registers}
+          </div>
+        </div>
+        <div>
+          <div className="text-[11px] font-medium text-slate-500">Účtenky s EET</div>
+          <div className="mt-0.5 font-mono text-xl font-bold text-teal-700 tabular-nums">
+            {totals.eet}
+          </div>
+        </div>
+        <div>
+          <div className="text-[11px] font-medium text-slate-500">Účtenky bez EET</div>
+          <div className="mt-0.5 font-mono text-xl font-bold text-slate-700 tabular-nums">
+            {totals.nonEet}
+          </div>
+        </div>
+        <div>
+          <div className="text-[11px] font-medium text-slate-500">Vytištěno (BT tiskárna)</div>
+          <div className="mt-0.5 font-mono text-xl font-bold text-slate-950 tabular-nums">
+            {totals.printed}
+          </div>
+        </div>
       </div>
 
       {/* User list */}
@@ -420,121 +625,173 @@ export function AdminUsersSection({
             return (
               <div
                 key={u.id}
-                className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center"
+                className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4"
               >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <h3 className="font-display text-base font-bold text-slate-950">
-                      {u.stallName || 'Bez názvu společnosti'}
-                    </h3>
-                    <span className="text-slate-300" aria-hidden="true">
-                      ·
-                    </span>
-                    <span
-                      className={`text-xs font-semibold ${
-                        u.role === 'admin' ? 'text-teal-700' : 'text-slate-600'
-                      }`}
-                    >
-                      {u.role === 'admin' ? 'Administrátor' : 'Uživatel'}
-                    </span>
-                    {isSelf && (
-                      <>
-                        <span className="text-slate-300" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="text-xs font-medium text-slate-500">Váš účet</span>
-                      </>
-                    )}
+                <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <h3 className="font-display text-base font-bold text-slate-950">
+                        {u.stallName || 'Bez názvu společnosti'}
+                      </h3>
+                      <span className="text-slate-300" aria-hidden="true">
+                        ·
+                      </span>
+                      <span
+                        className={`text-xs font-semibold ${
+                          u.role === 'admin' ? 'text-teal-700' : 'text-slate-600'
+                        }`}
+                      >
+                        {u.role === 'admin' ? 'Administrátor' : 'Zákazník (user)'}
+                      </span>
+                      {isSelf && (
+                        <>
+                          <span className="text-slate-300" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-xs font-medium text-slate-500">Váš účet</span>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
+                      <span className="font-mono text-slate-900">{u.email}</span>
+                      <span className="text-slate-300" aria-hidden="true">
+                        ·
+                      </span>
+                      <span>IČ: {u.ico || '—'}</span>
+                      {u.dic && (
+                        <>
+                          <span className="text-slate-300" aria-hidden="true">
+                            ·
+                          </span>
+                          <span>DIČ: {u.dic}</span>
+                        </>
+                      )}
+                      <span className="text-slate-300" aria-hidden="true">
+                        ·
+                      </span>
+                      <span>{u.isVatPayer ? 'Plátce DPH' : 'Neplátce DPH'}</span>
+                      <span className="text-slate-300" aria-hidden="true">
+                        ·
+                      </span>
+                      <span
+                        className={
+                          u.eetEnvironment === 'production'
+                            ? 'font-semibold text-teal-700'
+                            : 'text-slate-600'
+                        }
+                      >
+                        EET: {u.eetEnvironment === 'production' ? 'Ostré prostředí' : 'Playground'}
+                      </span>
+                    </div>
+
+                    <div className="text-xs text-slate-500">
+                      {addressStr || 'Adresa společnosti nevyplněna'}
+                    </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
-                    <span className="font-mono text-slate-900">{u.email}</span>
-                    <span className="text-slate-300" aria-hidden="true">
-                      ·
-                    </span>
-                    <span>IČ: {u.ico || '—'}</span>
-                    {u.dic && (
-                      <>
-                        <span className="text-slate-300" aria-hidden="true">
-                          ·
+                  {/* Action Buttons */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {onImpersonateUser && (
+                      <button
+                        type="button"
+                        disabled={switchingUserId !== null}
+                        onClick={() => void handleSwitchIntoProfile(u)}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap"
+                      >
+                        <span>
+                          {switchingUserId === u.id ? 'Přepínám…' : 'Přepnout do profilu'}
                         </span>
-                        <span>DIČ: {u.dic}</span>
-                      </>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
                     )}
-                    <span className="text-slate-300" aria-hidden="true">
-                      ·
-                    </span>
-                    <span>{u.isVatPayer ? 'Plátce DPH' : 'Neplátce DPH'}</span>
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
-                    <span>{addressStr || 'Adresa nevyplněna'}</span>
-                    <span className="text-slate-300" aria-hidden="true">
-                      ·
-                    </span>
-                    <span
-                      className={
-                        u.eetEnvironment === 'production'
-                          ? 'font-semibold text-teal-700'
-                          : 'text-slate-600'
-                      }
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(u, 'profile')}
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
                     >
-                      EET: {u.eetEnvironment === 'production' ? 'Ostré prostředí' : 'Playground'}
-                    </span>
-                    <span className="text-slate-300" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="tabular-nums">Pokladen: {u.registersCount}</span>
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>Upravit</span>
+                    </button>
+
+                    {!isSelf &&
+                      (confirmDeleteId === u.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={deletingId === u.id}
+                            onClick={() => handleDeleteUser(u)}
+                            className="min-h-[42px] rounded-xl bg-rose-700 px-3 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-60"
+                          >
+                            {deletingId === u.id ? 'Mažu…' : 'Potvrdit smazání'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="min-h-[42px] rounded-xl border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                          >
+                            Zrušit
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(u.id)}
+                          aria-label={`Smazat uživatele ${u.email}`}
+                          className="flex h-[42px] w-[42px] items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      ))}
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(u, 'profile')}
-                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    <span>Upravit vše</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(u, 'registers')}
-                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                  >
-                    <MonitorSmartphone className="h-3.5 w-3.5" />
-                    <span>Pokladny & EET</span>
-                  </button>
-
-                  {!isSelf &&
-                    (confirmDeleteId === u.id ? (
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={deletingId === u.id}
-                          onClick={() => handleDeleteUser(u)}
-                          className="min-h-[42px] rounded-xl bg-rose-700 px-3 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-60"
-                        >
-                          {deletingId === u.id ? 'Mažu…' : 'Potvrdit smazání'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="min-h-[42px] rounded-xl border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
-                        >
-                          Zrušit
-                        </button>
+                {/* Per-user live statistics grid */}
+                <div className="grid grid-cols-2 gap-3 border-t border-slate-100 pt-3.5 sm:grid-cols-5">
+                  <div className="flex items-center gap-2">
+                    <MonitorSmartphone className="h-4 w-4 shrink-0 text-slate-400" />
+                    <div>
+                      <div className="text-[11px] text-slate-500">Pokladen</div>
+                      <div className="font-mono text-sm font-bold text-slate-950 tabular-nums">
+                        {u.registersCount}
                       </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(u.id)}
-                        aria-label={`Smazat uživatele ${u.email}`}
-                        className="flex h-[42px] w-[42px] items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-[11px] text-slate-500">Účtenky s EET</div>
+                    <div className="font-mono text-sm font-bold text-teal-700 tabular-nums">
+                      {u.receiptsWithEetCount}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-[11px] text-slate-500">Účtenky bez EET</div>
+                    <div className="font-mono text-sm font-bold text-slate-700 tabular-nums">
+                      {u.receiptsWithoutEetCount}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Printer className="h-4 w-4 shrink-0 text-slate-400" />
+                    <div>
+                      <div className="text-[11px] text-slate-500">Vytištěno (BT)</div>
+                      <div className="font-mono text-sm font-bold text-slate-950 tabular-nums">
+                        {u.printedReceiptsCount}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="col-span-2 flex items-center gap-2 sm:col-span-1">
+                    <Clock className="h-4 w-4 shrink-0 text-slate-400" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-slate-500">Poslední přihlášení</div>
+                      <div className="truncate font-mono text-xs font-semibold text-slate-800 tabular-nums">
+                        {u.lastLoginAt ? formatDateTimeCs(u.lastLoginAt) : 'Zatím nepřihlášen'}
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             );
@@ -552,6 +809,7 @@ export function AdminUsersSection({
         >
           <form
             onSubmit={handleCreateUser}
+            noValidate
             className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -569,6 +827,15 @@ export function AdminUsersSection({
             </div>
 
             <div className="mt-4 space-y-4">
+              {createFormError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800"
+                >
+                  {createFormError}
+                </div>
+              )}
+
               {/* Role & Credentials */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="sm:col-span-2">
@@ -578,12 +845,23 @@ export function AdminUsersSection({
                   <input
                     id="cu-email"
                     type="email"
-                    required
+                    aria-invalid={Boolean(createErrors.email)}
                     value={createForm.email}
-                    onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })}
+                    onChange={(e) => {
+                      setCreateForm({ ...createForm, email: e.target.value });
+                      clearCreateErr('email');
+                    }}
                     placeholder="uzivatel@firma.cz"
-                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm focus:border-teal-700 focus:outline-none"
+                    className={fieldControlClass(
+                      Boolean(createErrors.email),
+                      'mt-1 min-h-[44px] w-full rounded-xl border px-3 text-sm focus:outline-none'
+                    )}
                   />
+                  {createErrors.email && (
+                    <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                      {createErrors.email}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label htmlFor="cu-pass" className="block text-xs font-semibold text-slate-700">
@@ -592,13 +870,23 @@ export function AdminUsersSection({
                   <input
                     id="cu-pass"
                     type="password"
-                    required
-                    minLength={5}
+                    aria-invalid={Boolean(createErrors.password)}
                     value={createForm.password}
-                    onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })}
+                    onChange={(e) => {
+                      setCreateForm({ ...createForm, password: e.target.value });
+                      clearCreateErr('password');
+                    }}
                     placeholder="•••••"
-                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm focus:border-teal-700 focus:outline-none"
+                    className={fieldControlClass(
+                      Boolean(createErrors.password),
+                      'mt-1 min-h-[44px] w-full rounded-xl border px-3 text-sm focus:outline-none'
+                    )}
                   />
+                  {createErrors.password && (
+                    <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                      {createErrors.password}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -642,12 +930,23 @@ export function AdminUsersSection({
                   <input
                     id="cu-stall"
                     type="text"
-                    required
+                    aria-invalid={Boolean(createErrors.stallName)}
                     value={createForm.stallName}
-                    onChange={(e) => setCreateForm({ ...createForm, stallName: e.target.value })}
+                    onChange={(e) => {
+                      setCreateForm({ ...createForm, stallName: e.target.value });
+                      clearCreateErr('stallName');
+                    }}
                     placeholder="Např. Farma Novák s.r.o."
-                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm focus:border-teal-700 focus:outline-none"
+                    className={fieldControlClass(
+                      Boolean(createErrors.stallName),
+                      'mt-1 min-h-[44px] w-full rounded-xl border px-3 text-sm focus:outline-none'
+                    )}
                   />
+                  {createErrors.stallName && (
+                    <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                      {createErrors.stallName}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -657,12 +956,23 @@ export function AdminUsersSection({
                   <input
                     id="cu-ico"
                     type="text"
-                    required
+                    aria-invalid={Boolean(createErrors.ico)}
                     value={createForm.ico}
-                    onChange={(e) => setCreateForm({ ...createForm, ico: e.target.value })}
+                    onChange={(e) => {
+                      setCreateForm({ ...createForm, ico: e.target.value });
+                      clearCreateErr('ico');
+                    }}
                     placeholder="12345678"
-                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 font-mono text-sm focus:border-teal-700 focus:outline-none"
+                    className={fieldControlClass(
+                      Boolean(createErrors.ico),
+                      'mt-1 min-h-[44px] w-full rounded-xl border px-3 font-mono text-sm focus:outline-none'
+                    )}
                   />
+                  {createErrors.ico && (
+                    <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                      {createErrors.ico}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -845,8 +1155,7 @@ export function AdminUsersSection({
                   Úprava uživatele — {editForm.stallName || editForm.email}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  {editForm.email} ·{' '}
-                  {editForm.role === 'admin' ? 'Administrátor' : 'Uživatel'}
+                  {editForm.email} · {editForm.role === 'admin' ? 'Administrátor' : 'Uživatel'}
                 </p>
               </div>
               <button
@@ -890,21 +1199,41 @@ export function AdminUsersSection({
 
             {/* SUB-TAB 1: PROFILE, ROLE, PASSWORD, COMPANY & EET SETTINGS */}
             {editSubTab === 'profile' && (
-              <form onSubmit={handleSaveEditUser} className="mt-4 space-y-5">
+              <form onSubmit={handleSaveEditUser} noValidate className="mt-4 space-y-5">
+                {editFormError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800"
+                  >
+                    {editFormError}
+                  </div>
+                )}
+
                 {/* Account, role & optional password reset */}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
                     <label htmlFor="eu-email" className="block text-xs font-semibold text-slate-700">
-                      Přihlašovací e-mail
+                      Přihlašovací e-mail *
                     </label>
                     <input
                       id="eu-email"
                       type="email"
-                      required
+                      aria-invalid={Boolean(editErrors.email)}
                       value={editForm.email}
-                      onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm focus:border-teal-700 focus:outline-none"
+                      onChange={(e) => {
+                        setEditForm({ ...editForm, email: e.target.value });
+                        clearEditErr('email');
+                      }}
+                      className={fieldControlClass(
+                        Boolean(editErrors.email),
+                        'mt-1 min-h-[44px] w-full rounded-xl border px-3 text-sm focus:outline-none'
+                      )}
                     />
+                    {editErrors.email && (
+                      <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                        {editErrors.email}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label htmlFor="eu-role" className="block text-xs font-semibold text-slate-700">
@@ -929,12 +1258,23 @@ export function AdminUsersSection({
                     <input
                       id="eu-pass"
                       type="password"
-                      minLength={5}
+                      aria-invalid={Boolean(editErrors.newPassword)}
                       value={editForm.newPassword}
-                      onChange={(e) => setEditForm({ ...editForm, newPassword: e.target.value })}
+                      onChange={(e) => {
+                        setEditForm({ ...editForm, newPassword: e.target.value });
+                        clearEditErr('newPassword');
+                      }}
                       placeholder="Ponechte prázdné beze změny"
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm focus:border-teal-700 focus:outline-none"
+                      className={fieldControlClass(
+                        Boolean(editErrors.newPassword),
+                        'mt-1 min-h-[44px] w-full rounded-xl border px-3 text-sm focus:outline-none'
+                      )}
                     />
+                    {editErrors.newPassword && (
+                      <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                        {editErrors.newPassword}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -942,15 +1282,27 @@ export function AdminUsersSection({
                 <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-4">
                   <div className="sm:col-span-2">
                     <label htmlFor="eu-stall" className="block text-xs font-semibold text-slate-700">
-                      Název společnosti / provozovny
+                      Název společnosti / provozovny *
                     </label>
                     <input
                       id="eu-stall"
                       type="text"
+                      aria-invalid={Boolean(editErrors.stallName)}
                       value={editForm.stallName}
-                      onChange={(e) => setEditForm({ ...editForm, stallName: e.target.value })}
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm focus:border-teal-700 focus:outline-none"
+                      onChange={(e) => {
+                        setEditForm({ ...editForm, stallName: e.target.value });
+                        clearEditErr('stallName');
+                      }}
+                      className={fieldControlClass(
+                        Boolean(editErrors.stallName),
+                        'mt-1 min-h-[44px] w-full rounded-xl border px-3 text-sm focus:outline-none'
+                      )}
                     />
+                    {editErrors.stallName && (
+                      <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                        {editErrors.stallName}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label htmlFor="eu-ico" className="block text-xs font-semibold text-slate-700">
@@ -959,10 +1311,22 @@ export function AdminUsersSection({
                     <input
                       id="eu-ico"
                       type="text"
+                      aria-invalid={Boolean(editErrors.ico)}
                       value={editForm.ico}
-                      onChange={(e) => setEditForm({ ...editForm, ico: e.target.value })}
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 font-mono text-sm focus:border-teal-700 focus:outline-none"
+                      onChange={(e) => {
+                        setEditForm({ ...editForm, ico: e.target.value });
+                        clearEditErr('ico');
+                      }}
+                      className={fieldControlClass(
+                        Boolean(editErrors.ico),
+                        'mt-1 min-h-[44px] w-full rounded-xl border px-3 font-mono text-sm focus:outline-none'
+                      )}
                     />
+                    {editErrors.ico && (
+                      <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                        {editErrors.ico}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label htmlFor="eu-dic" className="block text-xs font-semibold text-slate-700">
@@ -1144,13 +1508,23 @@ export function AdminUsersSection({
                       <input
                         id="eu-iban"
                         type="text"
+                        aria-invalid={Boolean(editErrors.iban)}
                         value={editForm.iban}
-                        onChange={(e) =>
-                          setEditForm({ ...editForm, iban: e.target.value.toUpperCase() })
-                        }
+                        onChange={(e) => {
+                          setEditForm({ ...editForm, iban: e.target.value.toUpperCase() });
+                          clearEditErr('iban');
+                        }}
                         placeholder="CZ6508000000192000145399"
-                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 font-mono text-xs focus:border-teal-700 focus:outline-none"
+                        className={fieldControlClass(
+                          Boolean(editErrors.iban),
+                          'mt-1 min-h-[44px] w-full rounded-xl border px-3 font-mono text-xs focus:outline-none'
+                        )}
                       />
+                      {editErrors.iban && (
+                        <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                          {editErrors.iban}
+                        </p>
+                      )}
                     </div>
                     <div>
                       <label htmlFor="eu-url" className="block text-xs font-semibold text-slate-700">
@@ -1159,11 +1533,23 @@ export function AdminUsersSection({
                       <input
                         id="eu-url"
                         type="url"
+                        aria-invalid={Boolean(editErrors.eetCustomUrl)}
                         value={editForm.eetCustomUrl}
-                        onChange={(e) => setEditForm({ ...editForm, eetCustomUrl: e.target.value })}
+                        onChange={(e) => {
+                          setEditForm({ ...editForm, eetCustomUrl: e.target.value });
+                          clearEditErr('eetCustomUrl');
+                        }}
                         placeholder="https://eet.domena.cz/submit"
-                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 font-mono text-xs focus:border-teal-700 focus:outline-none"
+                        className={fieldControlClass(
+                          Boolean(editErrors.eetCustomUrl),
+                          'mt-1 min-h-[44px] w-full rounded-xl border px-3 font-mono text-xs focus:outline-none'
+                        )}
                       />
+                      {editErrors.eetCustomUrl && (
+                        <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                          {editErrors.eetCustomUrl}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1201,7 +1587,8 @@ export function AdminUsersSection({
                   </p>
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      setRegErrors({});
                       setRegEditor({
                         mode: 'new',
                         name: '',
@@ -1212,8 +1599,8 @@ export function AdminUsersSection({
                         certBase64: null,
                         certPassphrase: '',
                         removeCertificate: false,
-                      })
-                    }
+                      });
+                    }}
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 text-xs font-semibold text-white hover:bg-teal-800"
                   >
                     <Plus className="h-4 w-4" />
@@ -1225,6 +1612,7 @@ export function AdminUsersSection({
                 {regEditor && (
                   <form
                     onSubmit={handleSaveUserRegister}
+                    noValidate
                     className="space-y-3 rounded-2xl border border-teal-200 bg-[#f4f5f7] p-4"
                   >
                     <div className="flex items-center justify-between">
@@ -1235,7 +1623,10 @@ export function AdminUsersSection({
                       </span>
                       <button
                         type="button"
-                        onClick={() => setRegEditor(null)}
+                        onClick={() => {
+                          setRegEditor(null);
+                          setRegErrors({});
+                        }}
                         className="text-xs font-medium text-slate-500 hover:text-slate-900"
                       >
                         Zrušit
@@ -1253,47 +1644,86 @@ export function AdminUsersSection({
                         <input
                           id="adm-reg-name"
                           type="text"
-                          required
+                          aria-invalid={Boolean(regErrors.name)}
                           value={regEditor.name}
-                          onChange={(e) => setRegEditor({ ...regEditor, name: e.target.value })}
+                          onChange={(e) => {
+                            setRegEditor({ ...regEditor, name: e.target.value });
+                            clearRegErr('name');
+                          }}
                           placeholder="Např. Stánek 1"
-                          className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs focus:border-teal-700 focus:outline-none"
+                          className={fieldControlClass(
+                            Boolean(regErrors.name),
+                            'mt-1 min-h-[42px] w-full rounded-xl border px-3 text-xs focus:outline-none'
+                          )}
                         />
+                        {regErrors.name && (
+                          <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                            {regErrors.name}
+                          </p>
+                        )}
                       </div>
                       <div>
                         <label
                           htmlFor="adm-reg-prov"
                           className="block text-[11px] font-semibold text-slate-700"
                         >
-                          ID provozovny
+                          ID provozovny *
                         </label>
                         <input
                           id="adm-reg-prov"
                           type="text"
+                          aria-invalid={Boolean(regErrors.idProvoz)}
                           value={regEditor.idProvoz}
-                          onChange={(e) => setRegEditor({ ...regEditor, idProvoz: e.target.value })}
-                          className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-xs focus:border-teal-700 focus:outline-none"
+                          onChange={(e) => {
+                            setRegEditor({ ...regEditor, idProvoz: e.target.value });
+                            clearRegErr('idProvoz');
+                          }}
+                          className={fieldControlClass(
+                            Boolean(regErrors.idProvoz),
+                            'mt-1 min-h-[42px] w-full rounded-xl border px-3 font-mono text-xs focus:outline-none'
+                          )}
                         />
+                        {regErrors.idProvoz && (
+                          <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                            {regErrors.idProvoz}
+                          </p>
+                        )}
                       </div>
                       <div>
                         <label
                           htmlFor="adm-reg-pokl"
                           className="block text-[11px] font-semibold text-slate-700"
                         >
-                          ID pokladny
+                          ID pokladny *
                         </label>
                         <input
                           id="adm-reg-pokl"
                           type="text"
+                          aria-invalid={Boolean(regErrors.idPokl)}
                           value={regEditor.idPokl}
-                          onChange={(e) => setRegEditor({ ...regEditor, idPokl: e.target.value })}
-                          className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-xs focus:border-teal-700 focus:outline-none"
+                          onChange={(e) => {
+                            setRegEditor({ ...regEditor, idPokl: e.target.value });
+                            clearRegErr('idPokl');
+                          }}
+                          className={fieldControlClass(
+                            Boolean(regErrors.idPokl),
+                            'mt-1 min-h-[42px] w-full rounded-xl border px-3 font-mono text-xs focus:outline-none'
+                          )}
                         />
+                        {regErrors.idPokl && (
+                          <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                            {regErrors.idPokl}
+                          </p>
+                        )}
                       </div>
                     </div>
 
                     {/* EET Certificate Upload */}
-                    <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                    <div
+                      className={`space-y-2 rounded-xl border bg-white p-3 ${
+                        regErrors.certificate ? 'border-rose-500' : 'border-slate-200'
+                      }`}
+                    >
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-semibold text-slate-800">EET certifikát pokladny</span>
                         {!regEditor.removeCertificate &&
@@ -1340,6 +1770,12 @@ export function AdminUsersSection({
                           className="sr-only"
                         />
                       </label>
+
+                      {regErrors.certificate && (
+                        <p role="alert" className="text-xs font-medium text-rose-700">
+                          {regErrors.certificate}
+                        </p>
+                      )}
 
                       {regEditor.certBase64 && (
                         <input
@@ -1424,7 +1860,8 @@ export function AdminUsersSection({
                         <div className="mt-3 flex items-center justify-end gap-1.5 border-t border-slate-100 pt-2.5">
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setRegErrors({});
                               setRegEditor({
                                 mode: 'edit',
                                 id: reg.id,
@@ -1436,8 +1873,8 @@ export function AdminUsersSection({
                                 certBase64: null,
                                 certPassphrase: '',
                                 removeCertificate: false,
-                              })
-                            }
+                              });
+                            }}
                             className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                           >
                             <Pencil className="h-3 w-3" />

@@ -19,12 +19,12 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
-  Users,
   X,
 } from 'lucide-react';
 import type {
   CustomerProfile,
   DaySummary,
+  EetConnectionTestResult,
   EetEnvironment,
   PrinterConnectionState,
   ReceiptListItem,
@@ -42,7 +42,14 @@ import {
   paymentMethodLabel,
 } from '../lib/format';
 import { buildDailyReportEscPos } from '../lib/bluetoothPrinter';
-import { AdminUsersSection } from './AdminUsersSection';
+import {
+  fieldControlClass,
+  localizeErrorMessage,
+  validateIco,
+  validateOptionalUrl,
+  validateRequired,
+  type FieldErrors,
+} from '../lib/validation';
 
 interface AdminViewProps {
   customer: CustomerProfile;
@@ -55,13 +62,14 @@ interface AdminViewProps {
   onSaveCustomer: (
     partial: Partial<Omit<CustomerProfile, 'id' | 'email' | 'role' | 'createdAt'>>
   ) => Promise<void>;
-  onSelfUpdated: (updated: CustomerProfile) => void;
   onRegistersChanged: () => Promise<void>;
   onDataChanged: () => void;
   onToast: (msg: string) => void;
 }
 
-type AdminSection = 'sales' | 'registers' | 'company' | 'users';
+type AdminSection = 'sales' | 'registers' | 'company';
+type CompanyField = 'stallName' | 'ico' | 'eetCustomUrl';
+type RegisterField = 'name' | 'idProvoz' | 'idPokl' | 'certificate';
 
 interface DayReceiptsState {
   items: ReceiptListItem[];
@@ -93,7 +101,6 @@ export function AdminView({
   onPrintDailySummary,
   onOpenPrinterModal,
   onSaveCustomer,
-  onSelfUpdated,
   onRegistersChanged,
   onDataChanged,
   onToast,
@@ -130,6 +137,7 @@ export function AdminView({
     removeCertificate: boolean;
   } | null>(null);
   const [savingReg, setSavingReg] = useState(false);
+  const [regErrors, setRegErrors] = useState<FieldErrors<RegisterField>>({});
 
   // ---- Company Profile & EET Environment Form ----
   const [companyForm, setCompanyForm] = useState({
@@ -145,7 +153,28 @@ export function AdminView({
     eetEnvironment: customer.eetEnvironment as EetEnvironment,
     eetCustomUrl: customer.eetCustomUrl,
   });
+  const [companyErrors, setCompanyErrors] = useState<FieldErrors<CompanyField>>({});
   const [savingCompany, setSavingCompany] = useState(false);
+  const [testingEet, setTestingEet] = useState(false);
+  const [eetTestResult, setEetTestResult] = useState<EetConnectionTestResult | null>(null);
+
+  const clearCompanyErr = (field: CompanyField) => {
+    setCompanyErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
+  const clearRegErr = (field: RegisterField) => {
+    setRegErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
 
   useEffect(() => {
     setCompanyForm({
@@ -312,8 +341,12 @@ export function AdminView({
   const handleCertFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !regModal) return;
+    clearRegErr('certificate');
     if (file.size > 1_000_000) {
-      onToast('Soubor certifikátu nesmí přesáhnout 1 MB.');
+      setRegErrors((prev) => ({
+        ...prev,
+        certificate: 'Soubor certifikátu nesmí přesáhnout 1 MB.',
+      }));
       return;
     }
     try {
@@ -325,20 +358,38 @@ export function AdminView({
         removeCertificate: false,
       });
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Chyba čtení souboru.');
+      setRegErrors((prev) => ({
+        ...prev,
+        certificate: localizeErrorMessage(err, 'Nepodařilo se přečíst soubor certifikátu.'),
+      }));
     }
   };
 
   const handleSaveRegister = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!regModal || !regModal.name.trim()) return;
+    if (!regModal) return;
+
+    const errors: FieldErrors<RegisterField> = {};
+    const nameErr = validateRequired(regModal.name, 'Zadejte název pokladny.');
+    if (nameErr) errors.name = nameErr;
+    const provErr = validateRequired(regModal.idProvoz, 'Zadejte ID provozovny (např. 11).');
+    if (provErr) errors.idProvoz = provErr;
+    const poklErr = validateRequired(regModal.idPokl, 'Zadejte ID pokladny (např. POKL-01).');
+    if (poklErr) errors.idPokl = poklErr;
+
+    if (Object.keys(errors).length > 0) {
+      setRegErrors(errors);
+      return;
+    }
+
+    setRegErrors({});
     setSavingReg(true);
     try {
       if (regModal.mode === 'new') {
         await apiClient.createRegister({
           name: regModal.name.trim(),
-          idProvoz: regModal.idProvoz.trim() || '11',
-          idPokl: regModal.idPokl.trim() || 'POKL-01',
+          idProvoz: regModal.idProvoz.trim(),
+          idPokl: regModal.idPokl.trim(),
           certificateFileName: regModal.certFileName,
           certificateBase64: regModal.certBase64,
           certificatePassphrase: regModal.certPassphrase,
@@ -347,8 +398,8 @@ export function AdminView({
       } else if (regModal.id) {
         await apiClient.updateRegister(regModal.id, {
           name: regModal.name.trim(),
-          idProvoz: regModal.idProvoz.trim() || '11',
-          idPokl: regModal.idPokl.trim() || 'POKL-01',
+          idProvoz: regModal.idProvoz.trim(),
+          idPokl: regModal.idPokl.trim(),
           certificateFileName: regModal.certFileName ?? undefined,
           certificateBase64: regModal.certBase64 ?? undefined,
           certificatePassphrase: regModal.certPassphrase,
@@ -359,7 +410,7 @@ export function AdminView({
       setRegModal(null);
       await onRegistersChanged();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Nepodařilo se uložit pokladnu.');
+      onToast(localizeErrorMessage(err, 'Nepodařilo se uložit pokladnu.'));
     } finally {
       setSavingReg(false);
     }
@@ -371,7 +422,7 @@ export function AdminView({
       await onRegistersChanged();
       onToast(`Pokladna „${reg.name}“ byla odstraněna.`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Nepodařilo se odstranit pokladnu.');
+      onToast(localizeErrorMessage(err, 'Nepodařilo se odstranit pokladnu.'));
     }
   };
 
@@ -382,9 +433,29 @@ export function AdminView({
 
   const handleSaveCompany = async (e: React.FormEvent) => {
     e.preventDefault();
+    const errors: FieldErrors<CompanyField> = {};
+    const stallErr = validateRequired(
+      companyForm.stallName,
+      'Zadejte název společnosti nebo provozovny.'
+    );
+    if (stallErr) errors.stallName = stallErr;
+    const icoErr = validateIco(companyForm.ico, true);
+    if (icoErr) errors.ico = icoErr;
+    const urlErr = validateOptionalUrl(companyForm.eetCustomUrl);
+    if (urlErr) errors.eetCustomUrl = urlErr;
+
+    if (Object.keys(errors).length > 0) {
+      setCompanyErrors(errors);
+      return;
+    }
+
+    setCompanyErrors({});
     setSavingCompany(true);
     try {
-      await onSaveCustomer(companyForm);
+      await onSaveCustomer({
+        ...companyForm,
+        ico: companyForm.ico.replace(/\s+/g, ''),
+      });
     } finally {
       setSavingCompany(false);
     }
@@ -466,9 +537,6 @@ export function AdminView({
                 Icon: MonitorSmartphone,
               },
               { id: 'company', label: 'Údaje společnosti & EET', Icon: Building2 },
-              ...(customer.role === 'admin'
-                ? [{ id: 'users' as const, label: 'Uživatelé', Icon: Users }]
-                : []),
             ] as const
           ).map(({ id, label, Icon }) => {
             const active = section === id;
@@ -910,7 +978,8 @@ export function AdminView({
             </div>
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                setRegErrors({});
                 setRegModal({
                   mode: 'new',
                   name: '',
@@ -921,8 +990,8 @@ export function AdminView({
                   certBase64: null,
                   certPassphrase: '',
                   removeCertificate: false,
-                })
-              }
+                });
+              }}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-4 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
             >
               <Plus className="h-4 w-4" />
@@ -1010,7 +1079,8 @@ export function AdminView({
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            setRegErrors({});
                             setRegModal({
                               mode: 'edit',
                               id: reg.id,
@@ -1022,8 +1092,8 @@ export function AdminView({
                               certBase64: null,
                               certPassphrase: '',
                               removeCertificate: false,
-                            })
-                          }
+                            });
+                          }}
                           className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                         >
                           <Pencil className="h-3.5 w-3.5" />
@@ -1053,6 +1123,7 @@ export function AdminView({
       {section === 'company' && (
         <form
           onSubmit={handleSaveCompany}
+          noValidate
           className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
@@ -1077,16 +1148,27 @@ export function AdminView({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="adm-name" className="block text-xs font-semibold text-slate-700">
-                Název společnosti / provozovny
+                Název společnosti / provozovny *
               </label>
               <input
                 id="adm-name"
                 type="text"
-                required
+                aria-invalid={Boolean(companyErrors.stallName)}
                 value={companyForm.stallName}
-                onChange={(e) => setCompanyForm({ ...companyForm, stallName: e.target.value })}
-                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                onChange={(e) => {
+                  setCompanyForm({ ...companyForm, stallName: e.target.value });
+                  clearCompanyErr('stallName');
+                }}
+                className={fieldControlClass(
+                  Boolean(companyErrors.stallName),
+                  'mt-1.5 min-h-[44px] w-full rounded-xl border px-3.5 text-sm focus:outline-none'
+                )}
               />
+              {companyErrors.stallName && (
+                <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                  {companyErrors.stallName}
+                </p>
+              )}
             </div>
 
             <div>
@@ -1104,16 +1186,27 @@ export function AdminView({
 
             <div>
               <label htmlFor="adm-ico" className="block text-xs font-semibold text-slate-700">
-                IČ
+                IČ *
               </label>
               <input
                 id="adm-ico"
                 type="text"
-                required
+                aria-invalid={Boolean(companyErrors.ico)}
                 value={companyForm.ico}
-                onChange={(e) => setCompanyForm({ ...companyForm, ico: e.target.value })}
-                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 font-mono text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                onChange={(e) => {
+                  setCompanyForm({ ...companyForm, ico: e.target.value });
+                  clearCompanyErr('ico');
+                }}
+                className={fieldControlClass(
+                  Boolean(companyErrors.ico),
+                  'mt-1.5 min-h-[44px] w-full rounded-xl border px-3.5 font-mono text-sm focus:outline-none'
+                )}
               />
+              {companyErrors.ico && (
+                <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                  {companyErrors.ico}
+                </p>
+              )}
             </div>
 
             <div>
@@ -1222,8 +1315,8 @@ export function AdminView({
               </div>
               <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
                 {companyForm.eetEnvironment === 'production'
-                  ? 'Cíl: prod.eet.cz — vyžaduje nahraný EET certifikát u aktivní pokladny.'
-                  : 'Cíl: pg.eet.cz — testovací Playground prostředí pro ověření účtenek (FIK končí -ff).'}
+                  ? 'Živý SOAP v4.1 endpoint: https://trzbyeet.gov.cz/eet/services/EETServiceSOAP/v4 — vyžaduje nahraný ostrý certifikát z DIS+ / MOJE daně.'
+                  : 'Živý SOAP v4.1 endpoint: https://pg.trzbyeet.gov.cz/eet/services/EETServiceSOAP/v4 — vyžaduje nahraný testovací certifikát (CAEET Playground, POK končí -ff).'}
               </p>
             </div>
 
@@ -1253,36 +1346,108 @@ export function AdminView({
               </div>
               <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
                 {companyForm.isVatPayer
-                  ? 'Struktura EET obsahuje celk_trzba + rozpis základů a DPH (zakl_dan1/dan1, zakl_dan2/dan2).'
-                  : 'Struktura EET posílá pouze celk_trzba bez rozpisu DPH.'}
+                  ? 'Plátce DPH: účtenka zobrazuje rozpis DPH a do EET v4.1 se odesílá celk_trzba + EIČ.'
+                  : 'Neplátce DPH: účtenka i EET v4.1 evidují pouze celkovou částku bez DPH.'}
               </p>
             </div>
           </div>
 
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold text-slate-800">
+                  Ověření živého spojení s Finanční správou (EET v4.1)
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Odešle podepsanou ověřovací zprávu (<code className="font-mono">overeni=&quot;true&quot;</code>) pomocí certifikátu aktivní pokladny — nevytváří skutečnou tržbu.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={testingEet}
+                onClick={async () => {
+                  setTestingEet(true);
+                  setEetTestResult(null);
+                  try {
+                    const res = await apiClient.testEetConnection(customer.activeRegisterId);
+                    setEetTestResult(res);
+                  } catch (err) {
+                    setEetTestResult({
+                      ok: false,
+                      endpoint:
+                        customer.eetEnvironment === 'production'
+                          ? 'https://trzbyeet.gov.cz/eet/services/EETServiceSOAP/v4'
+                          : 'https://pg.trzbyeet.gov.cz/eet/services/EETServiceSOAP/v4',
+                      environment: customer.eetEnvironment,
+                      message:
+                        err instanceof Error ? err.message : 'Test spojení s EET se nezdařil.',
+                      warnings: [],
+                    });
+                  } finally {
+                    setTestingEet(false);
+                  }
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-teal-700 bg-white px-3 text-xs font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${testingEet ? 'animate-spin' : ''}`} />
+                {testingEet ? 'Ověřuji spojení…' : 'Otestovat spojení s EET'}
+              </button>
+            </div>
+
+            {eetTestResult && (
+              <div
+                role="status"
+                className={`mt-3 rounded-lg border px-3 py-2.5 text-xs ${
+                  eetTestResult.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-rose-200 bg-rose-50 text-rose-900'
+                }`}
+              >
+                <div className="font-semibold">{eetTestResult.message}</div>
+                <div className="mt-1 font-mono text-[11px] opacity-80">
+                  Endpoint: {eetTestResult.endpoint}
+                  {eetTestResult.httpStatus ? ` · HTTP ${eetTestResult.httpStatus}` : ''}
+                  {eetTestResult.certificateSubject
+                    ? ` · Certifikát: ${eetTestResult.certificateSubject}`
+                    : ''}
+                </div>
+                {eetTestResult.warnings.length > 0 && (
+                  <ul className="mt-1 list-disc pl-4 text-[11px]">
+                    {eetTestResult.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+
           <div>
             <label htmlFor="adm-proxy" className="block text-xs font-semibold text-slate-700">
-              Volitelná vlastní HTTPS EET proxy brána (pokud prázdné, použije se vestavěný server)
+              Volitelná vlastní HTTPS EET adresa (ponechte prázdné pro přímé volání Finanční správy trzbyeet.gov.cz)
             </label>
             <input
               id="adm-proxy"
               type="url"
+              aria-invalid={Boolean(companyErrors.eetCustomUrl)}
               value={companyForm.eetCustomUrl}
-              onChange={(e) => setCompanyForm({ ...companyForm, eetCustomUrl: e.target.value })}
-              placeholder="https://eet-gateway.vasedomena.cz/api/submit"
-              className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
+              onChange={(e) => {
+                setCompanyForm({ ...companyForm, eetCustomUrl: e.target.value });
+                clearCompanyErr('eetCustomUrl');
+              }}
+              placeholder="https://pg.trzbyeet.gov.cz/eet/services/EETServiceSOAP/v4"
+              className={fieldControlClass(
+                Boolean(companyErrors.eetCustomUrl),
+                'mt-1.5 min-h-[44px] w-full rounded-xl border px-3.5 font-mono text-xs focus:outline-none'
+              )}
             />
+            {companyErrors.eetCustomUrl && (
+              <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                {companyErrors.eetCustomUrl}
+              </p>
+            )}
           </div>
         </form>
-      )}
-
-      {/* ==================== SECTION 4: ADMIN-ONLY USER MANAGEMENT ==================== */}
-      {section === 'users' && customer.role === 'admin' && (
-        <AdminUsersSection
-          currentCustomer={customer}
-          onSelfUpdated={onSelfUpdated}
-          onSelfRegistersChanged={onRegistersChanged}
-          onToast={onToast}
-        />
       )}
 
       {/* ==================== REGISTER & CERTIFICATE MODAL ==================== */}
@@ -1298,6 +1463,7 @@ export function AdminView({
         >
           <form
             onSubmit={handleSaveRegister}
+            noValidate
             className="w-full max-w-md overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl pb-safe"
           >
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
@@ -1316,50 +1482,87 @@ export function AdminView({
             <div className="space-y-4 p-5">
               <div>
                 <label htmlFor="reg-name" className="block text-xs font-semibold text-slate-700">
-                  Název pokladny
+                  Název pokladny *
                 </label>
                 <input
                   id="reg-name"
                   type="text"
-                  required
+                  aria-invalid={Boolean(regErrors.name)}
                   value={regModal.name}
-                  onChange={(e) => setRegModal({ ...regModal, name: e.target.value })}
+                  onChange={(e) => {
+                    setRegModal({ ...regModal, name: e.target.value });
+                    clearRegErr('name');
+                  }}
                   placeholder="např. Stánek 2 — Farmářský trh"
-                  className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 text-sm focus:border-teal-700 focus:outline-none"
+                  className={fieldControlClass(
+                    Boolean(regErrors.name),
+                    'mt-1.5 min-h-[44px] w-full rounded-xl border px-3.5 text-sm focus:outline-none'
+                  )}
                 />
+                {regErrors.name && (
+                  <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                    {regErrors.name}
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="reg-provoz" className="block text-xs font-semibold text-slate-700">
-                    ID provozovny (EET)
+                    ID provozovny (EET) *
                   </label>
                   <input
                     id="reg-provoz"
                     type="text"
-                    required
+                    aria-invalid={Boolean(regErrors.idProvoz)}
                     value={regModal.idProvoz}
-                    onChange={(e) => setRegModal({ ...regModal, idProvoz: e.target.value })}
-                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 font-mono text-sm focus:border-teal-700 focus:outline-none"
+                    onChange={(e) => {
+                      setRegModal({ ...regModal, idProvoz: e.target.value });
+                      clearRegErr('idProvoz');
+                    }}
+                    className={fieldControlClass(
+                      Boolean(regErrors.idProvoz),
+                      'mt-1.5 min-h-[44px] w-full rounded-xl border px-3 font-mono text-sm focus:outline-none'
+                    )}
                   />
+                  {regErrors.idProvoz && (
+                    <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                      {regErrors.idProvoz}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label htmlFor="reg-pokl" className="block text-xs font-semibold text-slate-700">
-                    ID pokladny (EET)
+                    ID pokladny (EET) *
                   </label>
                   <input
                     id="reg-pokl"
                     type="text"
-                    required
+                    aria-invalid={Boolean(regErrors.idPokl)}
                     value={regModal.idPokl}
-                    onChange={(e) => setRegModal({ ...regModal, idPokl: e.target.value })}
-                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 font-mono text-sm focus:border-teal-700 focus:outline-none"
+                    onChange={(e) => {
+                      setRegModal({ ...regModal, idPokl: e.target.value });
+                      clearRegErr('idPokl');
+                    }}
+                    className={fieldControlClass(
+                      Boolean(regErrors.idPokl),
+                      'mt-1.5 min-h-[44px] w-full rounded-xl border px-3 font-mono text-sm focus:outline-none'
+                    )}
                   />
+                  {regErrors.idPokl && (
+                    <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                      {regErrors.idPokl}
+                    </p>
+                  )}
                 </div>
               </div>
 
               {/* Certificate Upload Box */}
-              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-[#f9fafb] p-3.5">
+              <div
+                className={`space-y-2.5 rounded-xl border bg-[#f9fafb] p-3.5 ${
+                  regErrors.certificate ? 'border-rose-500' : 'border-slate-200'
+                }`}
+              >
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
                   <ShieldCheck className="h-4 w-4 text-teal-700" />
                   <span>Certifikát pro komunikaci s EET (.p12 / .pfx / .pem)</span>
@@ -1396,6 +1599,12 @@ export function AdminView({
                     className="sr-only"
                   />
                 </label>
+
+                {regErrors.certificate && (
+                  <p role="alert" className="text-xs font-medium text-rose-700">
+                    {regErrors.certificate}
+                  </p>
+                )}
 
                 {regModal.certBase64 && (
                   <div>

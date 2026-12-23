@@ -12,6 +12,7 @@ import {
 import type {
   CustomerProfile,
   DiacriticsMode,
+  EetConnectionTestResult,
   EetEnvironment,
   EetMode,
   PaperWidth,
@@ -19,8 +20,19 @@ import type {
   ReceiptQrMode,
   RegisterItem,
 } from '../types';
+import { apiClient } from '../lib/apiClient';
 import { isValidCzechIban } from '../lib/spayd';
 import { formatDateTimeCs } from '../lib/format';
+import {
+  fieldControlClass,
+  validateIco,
+  validateOptionalIban,
+  validateOptionalUrl,
+  validateRequired,
+  type FieldErrors,
+} from '../lib/validation';
+
+type SettingsField = 'stallName' | 'ico' | 'iban' | 'eetCustomUrl';
 
 interface SettingsViewProps {
   customer: CustomerProfile;
@@ -46,12 +58,25 @@ export function SettingsView({
   onOpenPrinterModal,
 }: SettingsViewProps) {
   const [form, setForm] = useState(customer);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors<SettingsField>>({});
   const [saving, setSaving] = useState(false);
   const [renewing, setRenewing] = useState(false);
+  const [testingEet, setTestingEet] = useState(false);
+  const [eetTestResult, setEetTestResult] = useState<EetConnectionTestResult | null>(null);
 
   useEffect(() => {
     setForm(customer);
+    setFieldErrors({});
   }, [customer]);
+
+  const clearFieldErr = (field: SettingsField) => {
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
 
   const ibanOk = isValidCzechIban(form.iban);
   const isPrinterReady =
@@ -62,10 +87,26 @@ export function SettingsView({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const errors: FieldErrors<SettingsField> = {};
+    const stallErr = validateRequired(form.stallName, 'Zadejte název společnosti nebo provozovny.');
+    if (stallErr) errors.stallName = stallErr;
+    const icoErr = validateIco(form.ico, false);
+    if (icoErr) errors.ico = icoErr;
+    const ibanErr = validateOptionalIban(form.iban);
+    if (ibanErr) errors.iban = ibanErr;
+    const urlErr = validateOptionalUrl(form.eetCustomUrl);
+    if (urlErr) errors.eetCustomUrl = urlErr;
+
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      return;
+    }
+
+    setFieldErrors({});
     setSaving(true);
     try {
       const { id: _id, email: _email, role: _role, createdAt: _ca, ...patch } = form;
-      await onSaveSettings(patch);
+      await onSaveSettings({ ...patch, ico: patch.ico.replace(/\s+/g, '') });
     } finally {
       setSaving(false);
     }
@@ -83,6 +124,7 @@ export function SettingsView({
   return (
     <form
       onSubmit={handleSave}
+      noValidate
       className="mx-auto max-w-5xl space-y-6 px-4 py-4 sm:px-6 lg:py-6"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -106,13 +148,13 @@ export function SettingsView({
         </button>
       </div>
 
-      {/* Customer Account & Renewable 24h JWT Session Card */}
+      {/* Customer Account & Renewable 1h JWT / 24h Inactivity Session Card */}
       <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <KeyRound className="h-4 w-4 text-teal-700" />
             <h2 className="font-display text-base font-bold text-slate-900">
-              Přihlášený zákazník a JWT relace
+              Přihlášený zákazník a relace
             </h2>
           </div>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
@@ -129,8 +171,10 @@ export function SettingsView({
             <span>{customer.stallName}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
-              Platnost JWT do: {formatDateTimeCs(tokenExpiresAt ?? undefined)}
+              Platnost JWT (1 h) do: {formatDateTimeCs(tokenExpiresAt ?? undefined)}
             </span>
+            <span aria-hidden="true">·</span>
+            <span>Odhlášení po 24 h nečinnosti</span>
           </div>
         </div>
 
@@ -142,7 +186,7 @@ export function SettingsView({
             className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${renewing ? 'animate-spin' : ''}`} />
-            <span>{renewing ? 'Obnovuji…' : 'Obnovit JWT (+24 h)'}</span>
+            <span>{renewing ? 'Obnovuji…' : 'Obnovit JWT (+1 h)'}</span>
           </button>
           <button
             type="button"
@@ -194,8 +238,8 @@ export function SettingsView({
             </div>
             <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
               {form.eetEnvironment === 'production'
-                ? 'Ostrý provoz vyžaduje nahraný EET certifikát na vybrané pokladně v Administraci.'
-                : 'Testovací prostředí (pg.eet.cz) pro bezpečné ověření bez odesílání ostrých tržeb.'}
+                ? 'Živé ostré API Finanční správy (trzbyeet.gov.cz / v4) — vyžaduje nahraný certifikát z DIS+.'
+                : 'Živé testovací API Finanční správy (pg.trzbyeet.gov.cz / v4) — vyžaduje testovací Playground certifikát z eet.gov.cz.'}
             </p>
           </div>
 
@@ -226,6 +270,60 @@ export function SettingsView({
                   ? activeRegister.certificateFileName
                   : 'nenahrán — nahrajte jej v Administrace → Pokladny & certifikáty'}
               </p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700">
+                Ověření spojení s Finanční správou (EET v4.1)
+              </span>
+              <button
+                type="button"
+                disabled={testingEet}
+                onClick={async () => {
+                  setTestingEet(true);
+                  setEetTestResult(null);
+                  try {
+                    const res = await apiClient.testEetConnection(form.activeRegisterId);
+                    setEetTestResult(res);
+                  } catch (err) {
+                    setEetTestResult({
+                      ok: false,
+                      endpoint:
+                        form.eetEnvironment === 'production'
+                          ? 'https://trzbyeet.gov.cz/eet/services/EETServiceSOAP/v4'
+                          : 'https://pg.trzbyeet.gov.cz/eet/services/EETServiceSOAP/v4',
+                      environment: form.eetEnvironment,
+                      message:
+                        err instanceof Error ? err.message : 'Test spojení s EET se nezdařil.',
+                      warnings: [],
+                    });
+                  } finally {
+                    setTestingEet(false);
+                  }
+                }}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-teal-700 bg-white px-2.5 text-xs font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${testingEet ? 'animate-spin' : ''}`} />
+                {testingEet ? 'Ověřuji…' : 'Otestovat spojení'}
+              </button>
+            </div>
+            {eetTestResult && (
+              <div
+                role="status"
+                className={`mt-2 rounded-lg border px-2.5 py-2 text-[11px] leading-relaxed ${
+                  eetTestResult.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-rose-200 bg-rose-50 text-rose-900'
+                }`}
+              >
+                <div className="font-semibold">{eetTestResult.message}</div>
+                <div className="mt-0.5 font-mono text-[10px] opacity-80">
+                  {eetTestResult.endpoint}
+                  {eetTestResult.httpStatus ? ` · HTTP ${eetTestResult.httpStatus}` : ''}
+                </div>
+              </div>
             )}
           </div>
 
@@ -325,11 +423,23 @@ export function SettingsView({
               <input
                 id="custom-eet-url"
                 type="url"
+                aria-invalid={Boolean(fieldErrors.eetCustomUrl)}
                 value={form.eetCustomUrl}
-                onChange={(e) => setForm({ ...form, eetCustomUrl: e.target.value })}
+                onChange={(e) => {
+                  setForm({ ...form, eetCustomUrl: e.target.value });
+                  clearFieldErr('eetCustomUrl');
+                }}
                 placeholder="https://eet.domena.cz/submit"
-                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 font-mono text-xs focus:border-teal-700 focus:outline-none"
+                className={fieldControlClass(
+                  Boolean(fieldErrors.eetCustomUrl),
+                  'mt-1.5 min-h-[44px] w-full rounded-xl border px-3 font-mono text-xs focus:outline-none'
+                )}
               />
+              {fieldErrors.eetCustomUrl && (
+                <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                  {fieldErrors.eetCustomUrl}
+                </p>
+              )}
             </div>
           </div>
         </section>
@@ -452,16 +562,27 @@ export function SettingsView({
             <input
               id="iban-input"
               type="text"
+              aria-invalid={Boolean(fieldErrors.iban || (form.iban && !ibanOk))}
               value={form.iban}
-              onChange={(e) => setForm({ ...form, iban: e.target.value.toUpperCase() })}
+              onChange={(e) => {
+                setForm({ ...form, iban: e.target.value.toUpperCase() });
+                clearFieldErr('iban');
+              }}
               placeholder="CZ6508000000192000145399"
-              className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 font-mono text-sm focus:border-teal-700 focus:outline-none"
+              className={fieldControlClass(
+                Boolean(fieldErrors.iban || (form.iban && !ibanOk)),
+                'mt-1.5 min-h-[44px] w-full rounded-xl border px-3 font-mono text-sm focus:outline-none'
+              )}
             />
-            {form.iban && (
-              <p className={`mt-1 text-xs ${ibanOk ? 'text-teal-700' : 'text-amber-700'}`}>
-                {ibanOk ? 'Platný český IBAN.' : 'Zadejte 24znakový IBAN začínající CZ.'}
+            {fieldErrors.iban ? (
+              <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                {fieldErrors.iban}
               </p>
-            )}
+            ) : form.iban ? (
+              <p className={`mt-1 text-xs font-medium ${ibanOk ? 'text-teal-700' : 'text-rose-700'}`}>
+                {ibanOk ? 'Platný český IBAN.' : 'Zadejte platný český IBAN (24 znaků začínajících CZ).'}
+              </p>
+            ) : null}
           </div>
         </section>
 
@@ -473,15 +594,27 @@ export function SettingsView({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="sm:col-span-2">
               <label htmlFor="s-stall" className="block text-xs font-semibold text-slate-700">
-                Název společnosti / provozovny
+                Název společnosti / provozovny *
               </label>
               <input
                 id="s-stall"
                 type="text"
+                aria-invalid={Boolean(fieldErrors.stallName)}
                 value={form.stallName}
-                onChange={(e) => setForm({ ...form, stallName: e.target.value })}
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm focus:border-teal-700 focus:outline-none"
+                onChange={(e) => {
+                  setForm({ ...form, stallName: e.target.value });
+                  clearFieldErr('stallName');
+                }}
+                className={fieldControlClass(
+                  Boolean(fieldErrors.stallName),
+                  'mt-1 min-h-[44px] w-full rounded-xl border px-3 text-sm focus:outline-none'
+                )}
               />
+              {fieldErrors.stallName && (
+                <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                  {fieldErrors.stallName}
+                </p>
+              )}
             </div>
             <div>
               <label htmlFor="s-ico" className="block text-xs font-semibold text-slate-700">
@@ -490,10 +623,22 @@ export function SettingsView({
               <input
                 id="s-ico"
                 type="text"
+                aria-invalid={Boolean(fieldErrors.ico)}
                 value={form.ico}
-                onChange={(e) => setForm({ ...form, ico: e.target.value })}
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 font-mono text-sm focus:border-teal-700 focus:outline-none"
+                onChange={(e) => {
+                  setForm({ ...form, ico: e.target.value });
+                  clearFieldErr('ico');
+                }}
+                className={fieldControlClass(
+                  Boolean(fieldErrors.ico),
+                  'mt-1 min-h-[44px] w-full rounded-xl border px-3 font-mono text-sm focus:outline-none'
+                )}
               />
+              {fieldErrors.ico && (
+                <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                  {fieldErrors.ico}
+                </p>
+              )}
             </div>
             <div>
               <label htmlFor="s-dic" className="block text-xs font-semibold text-slate-700">

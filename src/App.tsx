@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   BarChart3,
   Bluetooth,
+  LogOut,
   Package,
   Settings,
   Store,
 } from 'lucide-react';
 import type {
+  AdminUserItem,
   AppTab,
   AuthSession,
   CartItem,
@@ -17,10 +20,12 @@ import type {
   RegisterItem,
 } from './types';
 import { apiClient } from './lib/apiClient';
+import { localizeErrorMessage } from './lib/validation';
 import { bluetoothPrinter, buildReceiptEscPos } from './lib/bluetoothPrinter';
 import { AuthView } from './components/AuthView';
 import { PosView } from './components/PosView';
 import { AdminView } from './components/AdminView';
+import { AdminUsersSection } from './components/AdminUsersSection';
 import { CatalogView } from './components/CatalogView';
 import { SettingsView } from './components/SettingsView';
 import { ThermalReceiptView } from './components/ThermalReceiptView';
@@ -28,6 +33,7 @@ import { PrinterModal } from './components/PrinterModal';
 
 export default function App() {
   const [customer, setCustomer] = useState<CustomerProfile | null>(null);
+  const [impersonatingAdmin, setImpersonatingAdmin] = useState<CustomerProfile | null>(null);
   const [registers, setRegisters] = useState<RegisterItem[]>([]);
   const [tokenExpiresAt, setTokenExpiresAt] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>('pos');
@@ -64,6 +70,7 @@ export default function App() {
       },
       onUnauthorized: () => {
         setCustomer(null);
+        setImpersonatingAdmin(null);
         setTokenExpiresAt(null);
         setSelectedReceipt(null);
         showToast('Platnost JWT relace vypršela. Přihlaste se prosím znovu.');
@@ -82,32 +89,113 @@ export default function App() {
 
   const handleAuthenticated = useCallback(
     (session: AuthSession) => {
+      setImpersonatingAdmin(null);
       setCustomer(session.customer);
       setTokenExpiresAt(session.expiresAt);
       setActiveTab('pos');
       setCatalogRevision((r) => r + 1);
       setDataRevision((r) => r + 1);
-      void loadRegisters();
-      showToast(`Přihlášen zákazník: ${session.customer.stallName}`);
+      if (session.customer.role !== 'admin') {
+        void loadRegisters();
+      }
+      showToast(
+        session.customer.role === 'admin'
+          ? `Přihlášen administrátor (${session.customer.email})`
+          : `Přihlášen zákazník: ${session.customer.stallName}`
+      );
     },
     [loadRegisters, showToast]
   );
 
-  const handleLogout = useCallback(async () => {
-    await apiClient.logout();
-    setCustomer(null);
-    setRegisters([]);
-    setTokenExpiresAt(null);
-    setSelectedReceipt(null);
-    showToast('Odhlášeno. Můžete zvolit jiného zákazníka.');
+  const handleImpersonateUser = useCallback(
+    async (targetUser: AdminUserItem) => {
+      if (!customer) return;
+      try {
+        const adminSnapshot = impersonatingAdmin ?? customer;
+        const targetSession = await apiClient.adminImpersonateUser(targetUser.id);
+        setImpersonatingAdmin(adminSnapshot);
+        setCustomer(targetSession.customer);
+        setTokenExpiresAt(targetSession.expiresAt);
+        setActiveTab('admin');
+        setSelectedReceipt(null);
+        setCatalogRevision((r) => r + 1);
+        setDataRevision((r) => r + 1);
+        await loadRegisters();
+        showToast(
+          `Přepnuto do profilu zákazníka: ${targetSession.customer.stallName || targetSession.customer.email}`
+        );
+      } catch (err) {
+        showToast(localizeErrorMessage(err, 'Nepodařilo se přepnout do profilu zákazníka.'));
+      }
+    },
+    [customer, impersonatingAdmin, loadRegisters, showToast]
+  );
+
+  const handleExitImpersonation = useCallback(async () => {
+    try {
+      const restored = await apiClient.exitImpersonation();
+      if (restored) {
+        setCustomer(restored.customer);
+        setTokenExpiresAt(restored.expiresAt);
+      }
+      setImpersonatingAdmin(null);
+      setSelectedReceipt(null);
+      setRegisters([]);
+      showToast('Návrat do administrátorského přehledu uživatelů.');
+    } catch (err) {
+      showToast(localizeErrorMessage(err, 'Nepodařilo se vrátit do administrátorského přehledu.'));
+    }
   }, [showToast]);
+
+  const handleLogout = useCallback(
+    async (reason?: unknown) => {
+      await apiClient.logout();
+      setCustomer(null);
+      setImpersonatingAdmin(null);
+      setRegisters([]);
+      setTokenExpiresAt(null);
+      setSelectedReceipt(null);
+      showToast(typeof reason === 'string' && reason ? reason : 'Odhlášeno.');
+    },
+    [showToast]
+  );
+
+  // Automatic logout after 24 hours of inactivity
+  useEffect(() => {
+    if (!customer) return;
+    const INACTIVITY_LIMIT_MS = 24 * 60 * 60 * 1000;
+    let lastActivity = Date.now();
+    const markActivity = () => {
+      lastActivity = Date.now();
+    };
+    const events: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'keydown',
+      'touchstart',
+      'scroll',
+    ];
+    for (const ev of events) {
+      window.addEventListener(ev, markActivity, { passive: true });
+    }
+    const timer = window.setInterval(() => {
+      if (Date.now() - lastActivity >= INACTIVITY_LIMIT_MS) {
+        void handleLogout('Relace vypršela po 24 hodinách nečinnosti.');
+      }
+    }, 60_000);
+    return () => {
+      for (const ev of events) {
+        window.removeEventListener(ev, markActivity);
+      }
+      window.clearInterval(timer);
+    };
+  }, [customer, handleLogout]);
 
   const handleRenewJwt = useCallback(async () => {
     const renewed = await apiClient.renewJwtSession();
     if (renewed) {
       setTokenExpiresAt(renewed.expiresAt);
       setCustomer(renewed.customer);
-      showToast('JWT token byl obnoven na dalších 24 hodin.');
+      showToast('JWT token byl obnoven na další 1 hodinu.');
     } else {
       showToast('Obnovení tokenu se nezdařilo, přihlaste se znovu.');
     }
@@ -120,7 +208,7 @@ export default function App() {
         setCustomer(updated);
         showToast('Nastavení bylo uloženo na server.');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Chyba při ukládání nastavení.');
+        showToast(localizeErrorMessage(err, 'Chyba při ukládání nastavení.'));
       }
     },
     [showToast]
@@ -170,6 +258,13 @@ export default function App() {
         if (isPrinterReady && customer.autoPrintOnSale) {
           const bytes = buildReceiptEscPos(receipt, customer);
           const printRes = await bluetoothPrinter.printRawBytes(bytes);
+          if (printRes.ok) {
+            try {
+              await apiClient.markReceiptPrinted(receipt.id);
+            } catch {
+              // non-fatal
+            }
+          }
           showToast(
             receipt.eet.status === 'sent_immediate'
               ? `Doklad ${receipt.receiptNumber} · EET odesláno ihned · ${printRes.message}`
@@ -187,21 +282,20 @@ export default function App() {
 
         return true;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Nepodařilo se uložit doklad.');
+        showToast(localizeErrorMessage(err, 'Nepodařilo se uložit doklad.'));
         return false;
       }
     },
     [customer, printerState.status, showToast]
   );
 
-  // Lazy-load full receipt detail only when user taps a receipt in Admin
   const handleOpenReceiptById = useCallback(
     async (receiptId: string) => {
       try {
         const detail = await apiClient.getReceiptDetail(receiptId);
         setSelectedReceipt(detail);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Nepodařilo se načíst detail dokladu.');
+        showToast(localizeErrorMessage(err, 'Nepodařilo se načíst detail dokladu.'));
       }
     },
     [showToast]
@@ -219,7 +313,7 @@ export default function App() {
           showToast(updated.eet.lastError || 'Nepodařilo se doposlat do EET.');
         }
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Chyba při odesílání EET.');
+        showToast(localizeErrorMessage(err, 'Chyba při odesílání EET.'));
       }
     },
     [showToast]
@@ -233,7 +327,7 @@ export default function App() {
         setDataRevision((r) => r + 1);
         showToast(`Vystaven storno doklad ${storno.receiptNumber}.`);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Storno se nezdařilo.');
+        showToast(localizeErrorMessage(err, 'Storno se nezdařilo.'));
       }
     },
     [showToast]
@@ -247,7 +341,7 @@ export default function App() {
     [showToast]
   );
 
-  // Show Login / Customer Registration screen until authenticated
+  // 1. Login screen until authenticated
   if (!customer) {
     return (
       <>
@@ -265,6 +359,55 @@ export default function App() {
     );
   }
 
+  // 2. Admin-only primary view: shows ONLY users list + statistics until admin switches into a profile
+  if (customer.role === 'admin' && !impersonatingAdmin) {
+    return (
+      <div className="min-h-screen bg-[#f4f5f7] pb-10 text-slate-900">
+        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
+          <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
+            <span className="font-display text-lg font-extrabold tracking-tight text-slate-950 whitespace-nowrap shrink-0">
+              TrhKasa
+            </span>
+
+            <span className="hidden text-xs font-medium text-slate-500 sm:inline">
+              Administrátorský přehled · {customer.email}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <LogOut className="h-3.5 w-3.5 shrink-0" />
+              <span>Odhlásit se</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+          <AdminUsersSection
+            currentCustomer={customer}
+            onSelfUpdated={setCustomer}
+            onSelfRegistersChanged={loadRegisters}
+            onImpersonateUser={handleImpersonateUser}
+            onToast={showToast}
+          />
+        </main>
+
+        {toast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed top-16 left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-xl bg-slate-950 px-4 py-3 text-center text-xs font-medium text-white shadow-lg"
+          >
+            {toast}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // 3. Full Customer Workspace (either regular user OR admin switched into a customer profile)
   const isPrinterReady =
     printerState.status === 'connected' || printerState.status === 'virtual';
 
@@ -277,6 +420,28 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#f4f5f7] pb-22 text-slate-900 lg:pb-8">
+      {/* Admin Impersonation Return Banner */}
+      {impersonatingAdmin && (
+        <div className="border-b border-teal-800 bg-teal-900 text-white">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
+            <div className="text-xs">
+              <span className="font-semibold">Pohled zákazníka:</span>{' '}
+              <span>{customer.stallName || customer.email}</span>
+              <span className="mx-1.5 opacity-60">·</span>
+              <span className="font-mono opacity-90">{customer.email}</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleExitImpersonation}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-white px-3 text-xs font-semibold text-teal-950 hover:bg-teal-50 whitespace-nowrap"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Zpět do přehledu uživatelů (Admin)</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Top Bar — strict 3-zone contract */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex h-12 max-w-7xl items-center justify-between gap-8 px-4 sm:px-6 md:h-15">
@@ -361,7 +526,6 @@ export default function App() {
             onPrintDailySummary={handlePrintDailySummary}
             onOpenPrinterModal={() => setPrinterModalOpen(true)}
             onSaveCustomer={handleSaveSettings}
-            onSelfUpdated={setCustomer}
             onRegistersChanged={loadRegisters}
             onDataChanged={() => setDataRevision((r) => r + 1)}
             onToast={showToast}
@@ -384,7 +548,7 @@ export default function App() {
             printerState={printerState}
             onSaveSettings={handleSaveSettings}
             onRenewJwt={handleRenewJwt}
-            onLogout={handleLogout}
+            onLogout={impersonatingAdmin ? handleExitImpersonation : handleLogout}
             onOpenPrinterModal={() => setPrinterModalOpen(true)}
           />
         )}

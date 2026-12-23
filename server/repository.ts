@@ -15,7 +15,12 @@ import type {
   UserRole,
   VatRate,
 } from '../src/types.ts';
-import { CERT_ENCRYPTION_KEY, hashPassword, sha256Hex } from './auth.ts';
+import { hashPassword, sha256Hex } from './auth.ts';
+import {
+  decryptCertificatePayload,
+  encryptCertificatePayload,
+  type StoredCertificateSecret,
+} from './eetCrypto.ts';
 
 interface StoredCustomer extends CustomerProfile {
   passwordHash: string;
@@ -75,16 +80,7 @@ const SCHEMA_VERSION = 4;
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
 const STORE_PATH = path.join(DATA_DIR, 'store.json');
 
-// Uses CERT_ENCRYPTION_KEY derived from JWT_SECRET (or ephemeral key in dev)
-
-function encryptCertificatePayload(rawBase64: string, passphrase: string): string {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', CERT_ENCRYPTION_KEY, iv);
-  const payload = JSON.stringify({ data: rawBase64, hasPass: Boolean(passphrase) });
-  const encrypted = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
-}
+// Certificate AES-256-GCM encryption/decryption is handled by ./eetCrypto.ts
 
 function toDateStr(iso: string): string {
   return iso.slice(0, 10);
@@ -96,7 +92,10 @@ function toMonthStr(iso: string): string {
 
 function stripSensitiveCustomer(c: StoredCustomer): CustomerProfile {
   const { passwordHash: _ph, receiptSeqYear: _ry, receiptSeqNum: _rn, ...profile } = c;
-  return profile;
+  return {
+    ...profile,
+    lastLoginAt: profile.lastLoginAt ?? null,
+  };
 }
 
 function toPublicRegister(r: StoredRegister): RegisterItem {
@@ -147,6 +146,7 @@ function createSeedState(): DatabaseState {
     autoPrintOnSale: true,
     receiptSeqYear: year,
     receiptSeqNum: 0,
+    lastLoginAt: null,
     createdAt: nowIso,
   };
 
@@ -239,14 +239,27 @@ class ServerRepository {
     return this.state.customers.filter((c) => c.role === 'admin').length;
   }
 
+  recordCustomerLogin(customerId: string): void {
+    const c = this.findCustomerById(customerId);
+    if (!c) return;
+    c.lastLoginAt = new Date().toISOString();
+    this.saveToDisk();
+  }
+
   listCustomers(): AdminUserItem[] {
     return this.state.customers
       .slice()
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .map((c) => ({
-        ...stripSensitiveCustomer(c),
-        registersCount: this.state.registers.filter((r) => r.customerId === c.id).length,
-      }));
+      .map((c) => {
+        const custReceipts = this.state.receipts.filter((r) => r.customerId === c.id);
+        return {
+          ...stripSensitiveCustomer(c),
+          registersCount: this.state.registers.filter((r) => r.customerId === c.id).length,
+          receiptsWithEetCount: custReceipts.filter((r) => r.eet.requested).length,
+          receiptsWithoutEetCount: custReceipts.filter((r) => !r.eet.requested).length,
+          printedReceiptsCount: custReceipts.filter((r) => Boolean(r.printedAt)).length,
+        };
+      });
   }
 
   createCustomer(params: {
@@ -296,6 +309,7 @@ class ServerRepository {
       autoPrintOnSale: true,
       receiptSeqYear: new Date().getFullYear(),
       receiptSeqNum: 0,
+      lastLoginAt: null,
       createdAt: nowIso,
     };
 
@@ -422,6 +436,17 @@ class ServerRepository {
       active: true,
       createdAt: new Date().toISOString(),
     };
+  }
+
+  getRegisterCertificateSecret(
+    customerId: string,
+    registerId: string
+  ): StoredCertificateSecret | null {
+    const reg = this.state.registers.find(
+      (r) => r.id === registerId && r.customerId === customerId
+    );
+    if (!reg?.certificateEncryptedBlob) return null;
+    return decryptCertificatePayload(reg.certificateEncryptedBlob);
   }
 
   createRegister(params: {

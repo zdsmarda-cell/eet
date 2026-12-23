@@ -10,6 +10,7 @@ import {
   paymentMethodLabel,
   stripCzechDiacritics,
 } from './format';
+import { localizeErrorMessage } from './validation';
 
 const KNOWN_PRINTER_SERVICES = [
   '000018f0-0000-1000-8000-00805f9b34fb',
@@ -476,11 +477,9 @@ class BluetoothThermalPrinterManager {
       return true;
     } catch (err) {
       const msg =
-        err instanceof Error
-          ? err.name === 'NotFoundError'
-            ? 'Výběr Bluetooth zařízení byl zrušen.'
-            : err.message
-          : 'Nepodařilo se připojit k tiskárně.';
+        err instanceof Error && err.name === 'NotFoundError'
+          ? 'Výběr Bluetooth zařízení byl zrušen.'
+          : localizeErrorMessage(err, 'Nepodařilo se připojit k tiskárně.');
 
       this.emit({ status: 'disconnected', lastError: msg });
       return false;
@@ -545,7 +544,7 @@ class BluetoothThermalPrinterManager {
         message: `Účtenka vytištěna (${bytes.length} B odesláno přes Bluetooth).`,
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Chyba při odesílání dat do tiskárny.';
+      const msg = localizeErrorMessage(err, 'Chyba při odesílání dat do tiskárny.');
       this.emit({ lastError: msg });
       return { ok: false, bytesSent: 0, message: msg };
     }

@@ -12,6 +12,7 @@ import type {
   VatRate,
 } from '../src/types.ts';
 import { isMariaDbConfigured, type RuntimeConfig } from './config.ts';
+import type { StoredCertificateSecret } from './eetCrypto.ts';
 import { MariaDbRepository } from './mariadbRepository.ts';
 import { repository as localRepo } from './repository.ts';
 
@@ -52,9 +53,14 @@ export interface DataStore {
     patch: Partial<Omit<CustomerProfile, 'id' | 'createdAt'>> & { password?: string }
   ): Promise<CustomerProfile | null>;
   deleteCustomer(customerId: string): Promise<boolean>;
+  recordCustomerLogin(customerId: string): Promise<void>;
 
   listRegisters(customerId: string): Promise<RegisterItem[]>;
   getRegisterForSale(customerId: string, requestedRegisterId?: string | null): Promise<RegisterItem>;
+  getRegisterCertificateSecret(
+    customerId: string,
+    registerId: string
+  ): Promise<StoredCertificateSecret | null>;
   createRegister(params: {
     customerId: string;
     name: string;
@@ -169,10 +175,13 @@ const localJsonStore: DataStore = {
   updateCustomerByAdmin: async (customerId, patch) =>
     localRepo.updateCustomerByAdmin(customerId, patch),
   deleteCustomer: async (customerId) => localRepo.deleteCustomer(customerId),
+  recordCustomerLogin: async (customerId) => localRepo.recordCustomerLogin(customerId),
 
   listRegisters: async (customerId) => localRepo.listRegisters(customerId),
   getRegisterForSale: async (customerId, requestedRegisterId) =>
     localRepo.getRegisterForSale(customerId, requestedRegisterId),
+  getRegisterCertificateSecret: async (customerId, registerId) =>
+    localRepo.getRegisterCertificateSecret(customerId, registerId),
   createRegister: async (params) => localRepo.createRegister(params),
   updateRegister: async (customerId, registerId, patch) =>
     localRepo.updateRegister(customerId, registerId, patch),

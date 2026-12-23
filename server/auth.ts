@@ -13,8 +13,8 @@ export const CERT_ENCRYPTION_KEY: Buffer = crypto
   .update('cert-envelope-v1')
   .digest();
 
-export const ACCESS_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 hours
-export const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+export const ACCESS_TOKEN_TTL_SECONDS = 60 * 60; // max 1 hour
+export const REFRESH_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 hours sliding inactivity session
 
 export type UserRole = 'admin' | 'user';
 
@@ -143,7 +143,7 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
   const payload = verifyJwt(token, 'access');
   if (!payload) {
     res.status(401).json({
-      error: 'Přístupový JWT token je neplatný nebo vypršel (24h). Obnovte relaci.',
+      error: 'Přístupový JWT token je neplatný nebo vypršel (1 h). Obnovte relaci.',
       code: 'TOKEN_EXPIRED',
     });
     return;

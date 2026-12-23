@@ -18,10 +18,12 @@ import {
 } from './auth.ts';
 import type { RuntimeConfig } from './config.ts';
 import type { DataStore } from './dataStore.ts';
+import { parseRegisterCertificate } from './eetCrypto.ts';
 import {
   buildQrPayloadsServer,
   calculateVatBreakdownServer,
   processServerEetSubmission,
+  testEetConnection,
 } from './eetEngine.ts';
 import { generateAccountingExcelBuffer } from './excelExport.ts';
 
@@ -200,6 +202,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         return;
       }
 
+      await store.recordCustomerLogin(stored.id);
       const profile = await store.getCustomerProfile(stored.id);
       if (!profile) {
         res.status(401).json({ error: 'Zákaznický účet nebyl nalezen.' });
@@ -362,7 +365,15 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         isVatPayer,
         eetEnvironment,
       });
-      res.status(201).json({ user: { ...user, registersCount: 1 } });
+      res.status(201).json({
+        user: {
+          ...user,
+          registersCount: 1,
+          receiptsWithEetCount: 0,
+          receiptsWithoutEetCount: 0,
+          printedReceiptsCount: 0,
+        },
+      });
     })
   );
 
@@ -420,8 +431,33 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         res.status(404).json({ error: 'Uživatel nebyl nalezen.' });
         return;
       }
-      const regs = await store.listRegisters(targetId);
-      res.json({ user: { ...updated, registersCount: regs.length } });
+      const allUsers = await store.listCustomers();
+      const enriched = allUsers.find((u) => u.id === targetId);
+      res.json({
+        user: enriched ?? {
+          ...updated,
+          registersCount: (await store.listRegisters(targetId)).length,
+          receiptsWithEetCount: 0,
+          receiptsWithoutEetCount: 0,
+          printedReceiptsCount: 0,
+        },
+      });
+    })
+  );
+
+  // Admin-only profile switch (impersonation): allows admin to enter a customer's full workspace
+  app.post(
+    '/api/admin/impersonate/:id',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const targetId = String(req.params.id);
+      const targetProfile = await store.getCustomerProfile(targetId);
+      if (!targetProfile) {
+        res.status(404).json({ error: 'Zákazník nebyl nalezen.' });
+        return;
+      }
+      res.json(await issueSessionTokens(targetProfile));
     })
   );
 
@@ -492,6 +528,19 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
         return;
       }
+      if (certificateBase64) {
+        try {
+          parseRegisterCertificate(certificateBase64, certificatePassphrase);
+        } catch (err) {
+          res.status(400).json({
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Neplatný certifikát nebo nesprávné heslo k certifikátu.',
+          });
+          return;
+        }
+      }
 
       const register = await store.createRegister({
         customerId: targetId,
@@ -517,6 +566,22 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 1_500_000) {
         res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
         return;
+      }
+      if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 0) {
+        try {
+          parseRegisterCertificate(
+            body.certificateBase64,
+            typeof body.certificatePassphrase === 'string' ? body.certificatePassphrase : ''
+          );
+        } catch (err) {
+          res.status(400).json({
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Neplatný certifikát nebo nesprávné heslo k certifikátu.',
+          });
+          return;
+        }
       }
 
       const updated = await store.updateRegister(targetId, registerId, {
@@ -588,6 +653,19 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
         return;
       }
+      if (certificateBase64) {
+        try {
+          parseRegisterCertificate(certificateBase64, certificatePassphrase);
+        } catch (err) {
+          res.status(400).json({
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Neplatný certifikát nebo nesprávné heslo k certifikátu.',
+          });
+          return;
+        }
+      }
 
       const register = await store.createRegister({
         customerId: req.customerId!,
@@ -610,6 +688,22 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 1_500_000) {
         res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
         return;
+      }
+      if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 0) {
+        try {
+          parseRegisterCertificate(
+            body.certificateBase64,
+            typeof body.certificatePassphrase === 'string' ? body.certificatePassphrase : ''
+          );
+        } catch (err) {
+          res.status(400).json({
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Neplatný certifikát nebo nesprávné heslo k certifikátu.',
+          });
+          return;
+        }
       }
 
       const updated = await store.updateRegister(req.customerId!, String(req.params.id), {
@@ -644,6 +738,29 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         return;
       }
       res.json({ ok: true });
+    })
+  );
+
+  // Live EET 2.0 (v4.1) connection verification test (overeni="true")
+  app.post(
+    '/api/eet/test-connection',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const customer = await store.getCustomerProfile(req.customerId!);
+      if (!customer) {
+        res.status(404).json({ error: 'Zákazník nenalezen.' });
+        return;
+      }
+      const requestedRegisterId =
+        typeof req.body?.registerId === 'string' ? req.body.registerId : customer.activeRegisterId;
+      const register = await store.getRegisterForSale(customer.id, requestedRegisterId);
+      const certificateSecret = await store.getRegisterCertificateSecret(customer.id, register.id);
+      const result = await testEetConnection({
+        customer,
+        register,
+        certificateSecret,
+      });
+      res.json(result);
     })
   );
 
@@ -904,9 +1021,12 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const createdAt = new Date().toISOString();
       const vatBreakdown = calculateVatBreakdownServer(items, customer.isVatPayer);
 
+      const certificateSecret = await store.getRegisterCertificateSecret(customer.id, register.id);
+
       const eet = await processServerEetSubmission({
         customer,
         register,
+        certificateSecret,
         receiptNumber,
         createdAt,
         totalAmount,
@@ -1028,9 +1148,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       }
 
       const register = await store.getRegisterForSale(customer.id, existing.registerId);
+      const certificateSecret = await store.getRegisterCertificateSecret(customer.id, register.id);
       const updatedEet = await processServerEetSubmission({
         customer,
         register,
+        certificateSecret,
         receiptNumber: existing.receiptNumber,
         createdAt: existing.createdAt,
         totalAmount: existing.totalAmount,
@@ -1076,9 +1198,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
 
       for (const r of pending) {
         const register = await store.getRegisterForSale(customer.id, r.registerId);
+        const certificateSecret = await store.getRegisterCertificateSecret(customer.id, register.id);
         const updatedEet = await processServerEetSubmission({
           customer,
           register,
+          certificateSecret,
           receiptNumber: r.receiptNumber,
           createdAt: r.createdAt,
           totalAmount: r.totalAmount,
@@ -1139,9 +1263,12 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const negTotal = original.totalAmount === null ? null : -Math.abs(original.totalAmount);
       const vatBreakdown = calculateVatBreakdownServer(negItems, customer.isVatPayer);
 
+      const certificateSecret = await store.getRegisterCertificateSecret(customer.id, register.id);
+
       const eet = await processServerEetSubmission({
         customer,
         register,
+        certificateSecret,
         receiptNumber,
         createdAt,
         totalAmount: negTotal,

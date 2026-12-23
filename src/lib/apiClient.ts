@@ -5,6 +5,7 @@ import type {
   CategorySummary,
   CustomerProfile,
   DaySummary,
+  EetConnectionTestResult,
   EetEnvironment,
   PaymentMethod,
   ProductItem,
@@ -14,6 +15,7 @@ import type {
   UserRole,
   VatRate,
 } from '../types';
+import { localizeErrorMessage } from './validation';
 
 function isCombinedDevOrPreviewHost(hostname: string, port: string): boolean {
   if (port === '3000') return true;
@@ -53,10 +55,33 @@ function apiUrl(path: string): string {
   return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
 }
 
+async function safeFetch(input: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch (err) {
+    throw new Error(
+      localizeErrorMessage(
+        err,
+        'Nepodařilo se spojit se serverem. Zkontrolujte připojení a zda běží backend.'
+      )
+    );
+  }
+}
+
+async function safeJson<T>(res: Response): Promise<T> {
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new Error('Server vrátil neplatnou odpověď. Zkontrolujte prosím dostupnost backendu.');
+  }
+}
+
 class ApiClient {
   private accessToken: string | null = null;
   private refreshToken: string | null = null;
   private expiresAt: string | null = null;
+  private currentCustomer: CustomerProfile | null = null;
+  private adminBackupSession: AuthSession | null = null;
   private onSessionChange:
     | ((session: { expiresAt: string | null; customer?: CustomerProfile }) => void)
     | null = null;
@@ -76,11 +101,13 @@ class ApiClient {
       this.accessToken = null;
       this.refreshToken = null;
       this.expiresAt = null;
+      this.currentCustomer = null;
       return;
     }
     this.accessToken = session.accessToken;
     this.refreshToken = session.refreshToken;
     this.expiresAt = session.expiresAt;
+    this.currentCustomer = session.customer;
   }
 
   private isNearExpiry(): boolean {
@@ -90,17 +117,22 @@ class ApiClient {
 
   async renewJwtSession(): Promise<AuthSession | null> {
     if (!this.refreshToken) return null;
-    const res = await fetch(apiUrl('/api/auth/refresh'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: this.refreshToken }),
-    });
+    let res: Response;
+    try {
+      res = await safeFetch(apiUrl('/api/auth/refresh'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: this.refreshToken }),
+      });
+    } catch {
+      return null;
+    }
     if (!res.ok) {
       this.setSession(null);
       this.onUnauthorized?.();
       return null;
     }
-    const session = (await res.json()) as AuthSession;
+    const session = await safeJson<AuthSession>(res);
     this.setSession(session);
     this.onSessionChange?.({ expiresAt: session.expiresAt, customer: session.customer });
     return session;
@@ -134,7 +166,7 @@ class ApiClient {
       headers.set('Authorization', `Bearer ${this.accessToken}`);
     }
 
-    const res = await fetch(apiUrl(url), { ...options, headers });
+    const res = await safeFetch(apiUrl(url), { ...options, headers });
 
     if (res.status === 401 && allowRetry && this.refreshToken) {
       const renewed = await this.renewJwtSession();
@@ -150,30 +182,81 @@ class ApiClient {
         // ignore
       }
       if (res.status === 401) this.onUnauthorized?.();
-      throw new Error(msg);
+      throw new Error(localizeErrorMessage(msg, `Chyba serveru (${res.status})`));
     }
 
-    return (await res.json()) as T;
+    return safeJson<T>(res);
   }
 
   // ---- Auth ----
 
   async login(email: string, password: string): Promise<AuthSession> {
-    const res = await fetch(apiUrl('/api/auth/login'), {
+    const res = await safeFetch(apiUrl('/api/auth/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
     });
-    const data = (await res.json()) as AuthSession & { error?: string };
-    if (!res.ok) throw new Error(data.error || 'Přihlášení se nezdařilo.');
+    let data: (AuthSession & { error?: string }) | null = null;
+    try {
+      data = (await res.json()) as AuthSession & { error?: string };
+    } catch {
+      if (!res.ok) {
+        throw new Error(
+          res.status === 404
+            ? 'Přihlašovací služba nebyla nalezena (chyba 404). Zkontrolujte adresu backendu.'
+            : `Přihlášení se nezdařilo (chyba serveru ${res.status}).`
+        );
+      }
+      throw new Error('Server vrátil neplatnou odpověď při přihlášení.');
+    }
+    if (!res.ok) {
+      throw new Error(localizeErrorMessage(data?.error, 'Neplatný e-mail nebo heslo.'));
+    }
     this.setSession(data);
     return data;
   }
 
   async logout(): Promise<void> {
-    if (this.refreshToken) {
+    const tokensToRevoke = [this.refreshToken, this.adminBackupSession?.refreshToken].filter(
+      (t): t is string => Boolean(t)
+    );
+    for (const token of tokensToRevoke) {
       try {
-        await fetch(apiUrl('/api/auth/logout'), {
+        await safeFetch(apiUrl('/api/auth/logout'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refreshToken: token }),
+        });
+      } catch {
+        // ignore
+      }
+    }
+    this.adminBackupSession = null;
+    this.setSession(null);
+  }
+
+  async adminImpersonateUser(userId: string): Promise<AuthSession> {
+    const targetSession = await this.request<AuthSession>(`/api/admin/impersonate/${userId}`, {
+      method: 'POST',
+    });
+    if (!this.adminBackupSession && this.accessToken && this.refreshToken && this.expiresAt && this.currentCustomer) {
+      this.adminBackupSession = {
+        accessToken: this.accessToken,
+        refreshToken: this.refreshToken,
+        expiresAt: this.expiresAt,
+        customer: this.currentCustomer,
+      };
+    }
+    this.setSession(targetSession);
+    return targetSession;
+  }
+
+  async exitImpersonation(): Promise<AuthSession | null> {
+    const backup = this.adminBackupSession;
+    if (!backup) return null;
+    if (this.refreshToken && this.refreshToken !== backup.refreshToken) {
+      try {
+        await safeFetch(apiUrl('/api/auth/logout'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ refreshToken: this.refreshToken }),
@@ -182,7 +265,9 @@ class ApiClient {
         // ignore
       }
     }
-    this.setSession(null);
+    this.adminBackupSession = null;
+    this.setSession(backup);
+    return backup;
   }
 
   async updateSettings(
@@ -341,6 +426,13 @@ class ApiClient {
     await this.request(`/api/admin/users/${userId}/registers/${registerId}`, { method: 'DELETE' });
   }
 
+  async testEetConnection(registerId?: string | null): Promise<EetConnectionTestResult> {
+    return this.request<EetConnectionTestResult>('/api/eet/test-connection', {
+      method: 'POST',
+      body: JSON.stringify({ registerId: registerId ?? undefined }),
+    });
+  }
+
   // ---- Lazy-Loaded Categories & Products ----
 
   async getCategories(includeInactive = false): Promise<CategorySummary[]> {
@@ -496,7 +588,7 @@ class ApiClient {
   async downloadAccountingExcel(fromMonth: string, toMonth: string): Promise<void> {
     await this.ensureFreshToken();
     const qs = new URLSearchParams({ fromMonth, toMonth });
-    const res = await fetch(apiUrl(`/api/admin/export-excel?${qs}`), {
+    const res = await safeFetch(apiUrl(`/api/admin/export-excel?${qs}`), {
       headers: this.accessToken ? { Authorization: `Bearer ${this.accessToken}` } : {},
     });
     if (!res.ok) throw new Error('Stažení Excel souboru se nezdařilo.');

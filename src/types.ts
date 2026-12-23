@@ -58,11 +58,15 @@ export interface CustomerProfile {
   paperWidth: PaperWidth;
   diacriticsMode: DiacriticsMode;
   autoPrintOnSale: boolean;
+  lastLoginAt: string | null;
   createdAt: string;
 }
 
 export interface AdminUserItem extends CustomerProfile {
   registersCount: number;
+  receiptsWithEetCount: number;
+  receiptsWithoutEetCount: number;
+  printedReceiptsCount: number;
 }
 
 export interface CategorySummary {
@@ -213,7 +217,7 @@ export interface DaySummary {
 export interface AuthSession {
   accessToken: string;
   refreshToken: string;
-  expiresAt: string; // ISO timestamp (now + 24h)
+  expiresAt: string; // ISO timestamp (now + 1h)
   customer: CustomerProfile;
 }
 
@@ -224,6 +228,19 @@ export interface PrinterConnectionState {
   characteristicUuid: string | null;
   lastError: string | null;
   supported: boolean;
+}
+
+export interface EetConnectionTestResult {
+  ok: boolean;
+  endpoint: string;
+  environment: EetEnvironment;
+  httpStatus?: number;
+  eetCode?: number;
+  message: string;
+  certificateSubject?: string;
+  certificateIssuer?: string;
+  certificateValidTo?: string;
+  warnings: string[];
 }
 
 export type AppTab = 'pos' | 'admin' | 'catalog' | 'settings';
