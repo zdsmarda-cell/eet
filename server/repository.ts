@@ -94,6 +94,17 @@ function stripSensitiveCustomer(c: StoredCustomer): CustomerProfile {
   const { passwordHash: _ph, receiptSeqYear: _ry, receiptSeqNum: _rn, ...profile } = c;
   return {
     ...profile,
+    wifiPrinterMode:
+      profile.wifiPrinterMode === 'tcp' || profile.wifiPrinterMode === 'virtual'
+        ? profile.wifiPrinterMode
+        : 'browser',
+    wifiPrinterHost: typeof profile.wifiPrinterHost === 'string' ? profile.wifiPrinterHost : '',
+    wifiPrinterPort:
+      typeof profile.wifiPrinterPort === 'number' &&
+      profile.wifiPrinterPort >= 1 &&
+      profile.wifiPrinterPort <= 65535
+        ? profile.wifiPrinterPort
+        : 9100,
     lastLoginAt: profile.lastLoginAt ?? null,
   };
 }
@@ -144,6 +155,9 @@ function createSeedState(): DatabaseState {
     paperWidth: 58,
     diacriticsMode: 'ascii',
     autoPrintOnSale: true,
+    wifiPrinterMode: 'browser',
+    wifiPrinterHost: '',
+    wifiPrinterPort: 9100,
     receiptSeqYear: year,
     receiptSeqNum: 0,
     lastLoginAt: null,
@@ -307,6 +321,9 @@ class ServerRepository {
       paperWidth: 58,
       diacriticsMode: 'ascii',
       autoPrintOnSale: true,
+      wifiPrinterMode: 'browser',
+      wifiPrinterHost: '',
+      wifiPrinterPort: 9100,
       receiptSeqYear: new Date().getFullYear(),
       receiptSeqNum: 0,
       lastLoginAt: null,
@@ -916,6 +933,56 @@ class ServerRepository {
         stornoedByReceiptNumber: r.stornoedByReceiptNumber,
         itemsCount: r.items.reduce((sum, i) => sum + i.quantity, 0),
         itemsPreview: r.items.map((i) => `${i.quantity}× ${i.name}`).join(', '),
+        printedAt: r.printedAt,
+      })
+    );
+
+    return {
+      items: slice,
+      total: matching.length,
+      hasMore: params.offset + slice.length < matching.length,
+    };
+  }
+
+  listRecentReceipts(params: {
+    customerId: string;
+    limit: number;
+    offset: number;
+    search?: string;
+  }): { items: ReceiptListItem[]; total: number; hasMore: boolean } {
+    const q = (params.search ?? '').trim().toLowerCase();
+    const matching = this.state.receipts
+      .filter((r) => {
+        if (r.customerId !== params.customerId) return false;
+        if (!q) return true;
+        if (r.receiptNumber.toLowerCase().includes(q)) return true;
+        if (r.registerName.toLowerCase().includes(q)) return true;
+        return r.items.some((i) => i.name.toLowerCase().includes(q));
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    const slice = matching.slice(params.offset, params.offset + params.limit).map(
+      (r): ReceiptListItem => ({
+        id: r.id,
+        receiptNumber: r.receiptNumber,
+        createdAt: r.createdAt,
+        saleDate: r.saleDate,
+        registerName: r.registerName || r.idPokl,
+        totalAmount: r.totalAmount,
+        isSummaryOnly: r.isSummaryOnly,
+        paymentMethod: r.paymentMethod,
+        eetRequested: r.eet.requested,
+        eetStatus: r.eet.status,
+        eetEnvironment: r.eet.environment,
+        eetFik: r.eet.fik,
+        eetGeneratedOfflineAt: r.eet.generatedOfflineAt,
+        eetSentAt: r.eet.sentAt,
+        isStorno: r.isStorno,
+        stornoOfReceiptNumber: r.stornoOfReceiptNumber,
+        stornoedByReceiptNumber: r.stornoedByReceiptNumber,
+        itemsCount: r.items.reduce((sum, i) => sum + i.quantity, 0),
+        itemsPreview: r.items.map((i) => `${i.quantity}× ${i.name}`).join(', '),
+        printedAt: r.printedAt,
       })
     );
 

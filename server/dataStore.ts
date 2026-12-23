@@ -151,6 +151,12 @@ export interface DataStore {
     offset: number;
     eetFilter?: string;
   }): Promise<{ items: ReceiptListItem[]; total: number; hasMore: boolean }>;
+  listRecentReceipts(params: {
+    customerId: string;
+    limit: number;
+    offset: number;
+    search?: string;
+  }): Promise<{ items: ReceiptListItem[]; total: number; hasMore: boolean }>;
   listPendingEetReceipts(customerId: string): Promise<ReceiptDetail[]>;
   listReceiptsForMonthRange(
     customerId: string,
@@ -215,6 +221,7 @@ const localJsonStore: DataStore = {
   listAvailableMonths: async (customerId) => localRepo.listAvailableMonths(customerId),
   listDaySummaries: async (customerId, month) => localRepo.listDaySummaries(customerId, month),
   listReceiptsByDate: async (params) => localRepo.listReceiptsByDate(params),
+  listRecentReceipts: async (params) => localRepo.listRecentReceipts(params),
   listPendingEetReceipts: async (customerId) => localRepo.listPendingEetReceipts(customerId),
   listReceiptsForMonthRange: async (customerId, fromMonth, toMonth) =>
     localRepo.listReceiptsForMonthRange(customerId, fromMonth, toMonth),

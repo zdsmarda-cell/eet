@@ -1,16 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Banknote,
+  Check,
   ChevronDown,
-  CreditCard,
   Loader2,
+  Maximize2,
   Minus,
   Plus,
+  Printer,
   QrCode,
+  ReceiptText,
+  RefreshCw,
+  Search,
   ShieldCheck,
   ShieldOff,
   ShoppingBag,
+  Store,
   Trash2,
+  Wifi,
   X,
 } from 'lucide-react';
 import type {
@@ -20,10 +27,17 @@ import type {
   PaymentMethod,
   PrinterConnectionState,
   ProductItem,
+  ReceiptListItem,
   RegisterItem,
 } from '../types';
 import { apiClient } from '../lib/apiClient';
-import { formatCzk, formatCzkFixed } from '../lib/format';
+import {
+  eetDeliveryStatusLabel,
+  formatCzk,
+  formatCzkFixed,
+  formatDateTimeCs,
+  paymentMethodLabel,
+} from '../lib/format';
 import { buildSpaydPayload, isValidCzechIban } from '../lib/spayd';
 import { fieldControlClass } from '../lib/validation';
 import { QrCanvas } from './QrCanvas';
@@ -33,6 +47,7 @@ interface PosViewProps {
   registers: RegisterItem[];
   printerState: PrinterConnectionState;
   catalogRevision: number;
+  dataRevision: number;
   onSelectRegister: (registerId: string) => Promise<void>;
   onSaleCompleted: (params: {
     items: CartItem[];
@@ -40,21 +55,32 @@ interface PosViewProps {
     cashReceived?: number;
     eetRequested: boolean;
     registerId?: string | null;
+    printReceipt: boolean;
   }) => Promise<boolean>;
+  onOpenReceipt: (receiptId: string) => Promise<void>;
+  onReprintReceipt: (receiptId: string) => Promise<void>;
+  onOpenPrinterModal: () => void;
   onToast: (msg: string) => void;
 }
 
 const PAGE_SIZE = 12;
+const RECEIPTS_PAGE_SIZE = 20;
 
 export function PosView({
   customer,
   registers,
   printerState,
   catalogRevision,
+  dataRevision,
   onSelectRegister,
   onSaleCompleted,
+  onOpenReceipt,
+  onReprintReceipt,
+  onOpenPrinterModal,
   onToast,
 }: PosViewProps) {
+  const [subTab, setSubTab] = useState<'sale' | 'receipts'>('sale');
+
   // Lazy-loaded categories + per-category paginated products
   const [categories, setCategories] = useState<CategorySummary[]>([]);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
@@ -65,25 +91,47 @@ export function PosView({
   const [hasMoreProducts, setHasMoreProducts] = useState(false);
   const [loadingProducts, setLoadingProducts] = useState(false);
 
-  // Cart & checkout state
+  // Recent receipts list (all receipts across dates)
+  const [recentReceipts, setRecentReceipts] = useState<ReceiptListItem[]>([]);
+  const [recentTotal, setRecentTotal] = useState(0);
+  const [recentHasMore, setRecentHasMore] = useState(false);
+  const [loadingReceipts, setLoadingReceipts] = useState(false);
+  const [receiptSearch, setReceiptSearch] = useState('');
+  const [printingReceiptId, setPrintingReceiptId] = useState<string | null>(null);
+
+  // Cart & checkout state (QR first, Cash second — NO card payment)
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(() =>
+    isValidCzechIban(customer.iban) ? 'qr' : 'cash'
+  );
   const [eetRequested, setEetRequested] = useState<boolean>(customer.eetEnabled);
+  const [printReceipt, setPrintReceipt] = useState<boolean>(customer.autoPrintOnSale);
   const [cashInput, setCashInput] = useState('');
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  // Mobile 1-tap product price + EET entry sheet
+  // Fullscreen QR overlay so customer can scan right from screen
+  const [zoomedQr, setZoomedQr] = useState<{ payload: string; amount: number } | null>(null);
+
+  // Mobile 1-tap product price + EET + Print entry sheet
   const [entryProduct, setEntryProduct] = useState<ProductItem | null>(null);
   const [entryPriceStr, setEntryPriceStr] = useState('');
   const [entryQty, setEntryQty] = useState(1);
   const [entryEet, setEntryEet] = useState<boolean>(customer.eetEnabled);
-  const [entryPayment, setEntryPayment] = useState<PaymentMethod>('cash');
+  const [entryPayment, setEntryPayment] = useState<PaymentMethod>(() =>
+    isValidCzechIban(customer.iban) ? 'qr' : 'cash'
+  );
+  const [entryPrintReceipt, setEntryPrintReceipt] = useState<boolean>(customer.autoPrintOnSale);
 
   useEffect(() => {
     setEetRequested(customer.eetEnabled);
     setEntryEet(customer.eetEnabled);
   }, [customer.eetEnabled]);
+
+  useEffect(() => {
+    setPrintReceipt(customer.autoPrintOnSale);
+    setEntryPrintReceipt(customer.autoPrintOnSale);
+  }, [customer.autoPrintOnSale]);
 
   // Step 1: Load ONLY lightweight category headers
   useEffect(() => {
@@ -143,6 +191,46 @@ export function PosView({
     loadCategoryProducts(selectedCategoryId, 0, false);
   }, [selectedCategoryId, catalogRevision, loadCategoryProducts]);
 
+  // Step 3: Load recent receipts list when user opens Seznam účtenek or after sales/reprints
+  const loadRecentReceipts = useCallback(
+    async (offset: number, append: boolean, q: string) => {
+      setLoadingReceipts(true);
+      try {
+        const page = await apiClient.getRecentReceipts({
+          limit: RECEIPTS_PAGE_SIZE,
+          offset,
+          q,
+        });
+        setRecentReceipts((prev) => (append ? [...prev, ...page.items] : page.items));
+        setRecentTotal(page.total);
+        setRecentHasMore(page.hasMore);
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : 'Chyba načítání seznamu účtenek.');
+      } finally {
+        setLoadingReceipts(false);
+      }
+    },
+    [onToast]
+  );
+
+  useEffect(() => {
+    if (subTab !== 'receipts') return;
+    const timer = window.setTimeout(() => {
+      void loadRecentReceipts(0, false, receiptSearch);
+    }, receiptSearch ? 220 : 0);
+    return () => window.clearTimeout(timer);
+  }, [subTab, receiptSearch, dataRevision, loadRecentReceipts]);
+
+  const handleQuickReprint = async (receiptId: string) => {
+    if (printingReceiptId) return;
+    setPrintingReceiptId(receiptId);
+    try {
+      await onReprintReceipt(receiptId);
+    } finally {
+      setPrintingReceiptId(null);
+    }
+  };
+
   const activeCategoryName = useMemo(
     () => categories.find((c) => c.id === selectedCategoryId)?.name ?? '',
     [categories, selectedCategoryId]
@@ -154,6 +242,7 @@ export function PosView({
     setEntryQty(1);
     setEntryEet(customer.eetEnabled);
     setEntryPayment(paymentMethod);
+    setEntryPrintReceipt(printReceipt);
   };
 
   const handleNumpad = (key: string) => {
@@ -177,6 +266,22 @@ export function PosView({
     return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
   }, [entryPriceStr]);
 
+  const entryTotalAmount: number | null = useMemo(() => {
+    if (parsedEntryPrice === null) return null;
+    return Math.round(parsedEntryPrice * entryQty * 100) / 100;
+  }, [parsedEntryPrice, entryQty]);
+
+  const entrySpaydPayload = useMemo(() => {
+    if (entryTotalAmount === null || entryTotalAmount <= 0 || !isValidCzechIban(customer.iban)) {
+      return null;
+    }
+    return buildSpaydPayload({
+      iban: customer.iban,
+      amount: entryTotalAmount,
+      stallName: customer.stallName,
+    });
+  }, [entryTotalAmount, customer.iban, customer.stallName]);
+
   const buildEntryCartItem = (): CartItem | null => {
     if (!entryProduct) return null;
     return {
@@ -195,6 +300,8 @@ export function PosView({
     if (!item) return;
     setCart((prev) => [...prev, item]);
     setEetRequested(entryEet && parsedEntryPrice !== null);
+    setPaymentMethod(entryPayment);
+    setPrintReceipt(entryPrintReceipt);
     setEntryProduct(null);
     onToast(
       `Přidáno: ${item.quantity}× ${item.name} (${
@@ -218,6 +325,7 @@ export function PosView({
             : undefined,
         eetRequested: entryEet && item.unitPrice !== null,
         registerId: customer.activeRegisterId,
+        printReceipt: entryPrintReceipt,
       });
       if (ok) {
         setEntryProduct(null);
@@ -241,9 +349,9 @@ export function PosView({
 
   const totalAmount: number | null = useMemo(() => {
     if (!hasAnyPricedItem) return null;
-    return Math.round(
-      cart.reduce((sum, i) => sum + (i.unitPrice ?? 0) * i.quantity, 0) * 100
-    ) / 100;
+    return (
+      Math.round(cart.reduce((sum, i) => sum + (i.unitPrice ?? 0) * i.quantity, 0) * 100) / 100
+    );
   }, [cart, hasAnyPricedItem]);
 
   const cashInvalidFormat =
@@ -285,6 +393,7 @@ export function PosView({
         cashReceived: paymentMethod === 'cash' && totalAmount !== null ? parsedCash : undefined,
         eetRequested: eetRequested && totalAmount !== null,
         registerId: customer.activeRegisterId,
+        printReceipt,
       });
       if (ok) {
         setCart([]);
@@ -295,9 +404,6 @@ export function PosView({
       setSubmitting(false);
     }
   };
-
-  const isPrinterReady =
-    printerState.status === 'connected' || printerState.status === 'virtual';
 
   const renderCartPanel = () => (
     <div className="flex h-full flex-col">
@@ -377,76 +483,54 @@ export function PosView({
       </div>
 
       <div className="space-y-3 border-t border-slate-200 bg-[#f9fafb] px-5 py-4">
-        {/* Per-sale EET toggle */}
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
-          <div className="flex items-center gap-2">
-            {eetRequested && totalAmount !== null ? (
-              <ShieldCheck className="h-4 w-4 text-teal-700 shrink-0" />
-            ) : (
-              <ShieldOff className="h-4 w-4 text-slate-400 shrink-0" />
-            )}
-            <div>
-              <div className="text-xs font-semibold text-slate-900">Evidovat do EET</div>
-              <div className="text-[11px] text-slate-500">
-                {totalAmount === null
-                  ? 'Sumární záznam bez ceny se do EET neodesílá'
-                  : customer.isVatPayer
-                    ? 'Struktura EET pro plátce DPH'
-                    : 'Struktura EET pro neplátce DPH'}
-              </div>
-            </div>
-          </div>
-          <div className="flex rounded-lg bg-slate-100 p-0.5 shrink-0">
-            <button
-              type="button"
-              disabled={totalAmount === null || !customer.eetEnabled}
-              onClick={() => setEetRequested(true)}
-              className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-colors disabled:opacity-40 ${
-                eetRequested && totalAmount !== null
-                  ? 'bg-teal-700 text-white'
-                  : 'text-slate-600'
-              }`}
-            >
-              Ano
-            </button>
-            <button
-              type="button"
-              onClick={() => setEetRequested(false)}
-              className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-colors ${
-                !eetRequested || totalAmount === null
-                  ? 'bg-slate-800 text-white'
-                  : 'text-slate-600'
-              }`}
-            >
-              Ne
-            </button>
-          </div>
-        </div>
-
-        {/* Payment method */}
-        <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-200/75 p-1">
+        {/* Payment method: ONLY QR Platba (first) and Hotově */}
+        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-200/75 p-1">
           {(
             [
-              { id: 'cash', label: 'Hotově', Icon: Banknote },
               { id: 'qr', label: 'QR Platba', Icon: QrCode },
-              { id: 'card', label: 'Karta', Icon: CreditCard },
+              { id: 'cash', label: 'Hotově', Icon: Banknote },
             ] as const
           ).map(({ id, label, Icon }) => (
             <button
               key={id}
               type="button"
               onClick={() => setPaymentMethod(id)}
-              className={`flex min-h-[40px] items-center justify-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                 paymentMethod === id
                   ? 'bg-white text-slate-950 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <Icon className="h-4 w-4 shrink-0" />
               <span>{label}</span>
             </button>
           ))}
         </div>
+
+        {/* QR code preview shown FIRST right after selecting QR Platba, clickable to zoom */}
+        {paymentMethod === 'qr' && totalAmount !== null && totalAmount > 0 && (
+          liveSpaydPayload ? (
+            <button
+              type="button"
+              onClick={() => setZoomedQr({ payload: liveSpaydPayload, amount: totalAmount })}
+              className="group w-full rounded-xl border border-teal-200 bg-white p-3 text-center transition-colors hover:border-teal-500"
+            >
+              <div className="mb-1.5 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-teal-800">
+                <QrCode className="h-3.5 w-3.5" />
+                <span>QR Platba · klepnutím zvětšíte pro zákazníka</span>
+                <Maximize2 className="h-3 w-3 text-teal-600" />
+              </div>
+              <QrCanvas value={liveSpaydPayload} size={140} label="QR Platba SPAYD" />
+              <div className="mt-1 font-mono text-xs font-bold text-slate-900 tabular-nums">
+                {formatCzkFixed(totalAmount)}
+              </div>
+            </button>
+          ) : (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              Pro zobrazení platebního QR kódu vyplňte IBAN v sekci <strong>Nastavení</strong>.
+            </div>
+          )
+        )}
 
         {paymentMethod === 'cash' && totalAmount !== null && totalAmount > 0 && (
           <div className="space-y-1.5">
@@ -477,7 +561,8 @@ export function PosView({
               </p>
             ) : cashInsufficient ? (
               <p role="alert" className="text-xs font-medium text-rose-700">
-                Přijatá hotovost je nižší než celková cena (chybí {formatCzk(totalAmount - parsedCash)}).
+                Přijatá hotovost je nižší než celková cena (chybí{' '}
+                {formatCzk(totalAmount - parsedCash)}).
               </p>
             ) : (
               cashInput.trim() !== '' && (
@@ -492,14 +577,72 @@ export function PosView({
           </div>
         )}
 
-        {paymentMethod === 'qr' && liveSpaydPayload && totalAmount !== null && (
-          <div className="rounded-xl border border-slate-200 bg-white p-3 text-center">
-            <QrCanvas value={liveSpaydPayload} size={128} label="QR Platba SPAYD" />
-            <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
-              {formatCzkFixed(totalAmount)}
+        {/* Per-sale EET toggle */}
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
+          <div className="flex items-center gap-2">
+            {eetRequested && totalAmount !== null ? (
+              <ShieldCheck className="h-4 w-4 text-teal-700 shrink-0" />
+            ) : (
+              <ShieldOff className="h-4 w-4 text-slate-400 shrink-0" />
+            )}
+            <div>
+              <div className="text-xs font-semibold text-slate-900">Evidovat do EET</div>
+              <div className="text-[11px] text-slate-500">
+                {totalAmount === null
+                  ? 'Sumární záznam bez ceny se do EET neodesílá'
+                  : customer.isVatPayer
+                    ? 'Plátce DPH'
+                    : 'Neplátce DPH'}
+              </div>
             </div>
           </div>
-        )}
+          <div className="flex rounded-lg bg-slate-100 p-0.5 shrink-0">
+            <button
+              type="button"
+              disabled={totalAmount === null || !customer.eetEnabled}
+              onClick={() => setEetRequested(true)}
+              className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-colors disabled:opacity-40 ${
+                eetRequested && totalAmount !== null
+                  ? 'bg-teal-700 text-white'
+                  : 'text-slate-600'
+              }`}
+            >
+              Ano
+            </button>
+            <button
+              type="button"
+              onClick={() => setEetRequested(false)}
+              className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-colors ${
+                !eetRequested || totalAmount === null
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-600'
+              }`}
+            >
+              Ne
+            </button>
+          </div>
+        </div>
+
+        {/* Explicit Print on WiFi printer checkbox */}
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 hover:bg-slate-50">
+          <div className="flex items-center gap-2.5">
+            <input
+              type="checkbox"
+              checked={printReceipt}
+              onChange={(e) => setPrintReceipt(e.target.checked)}
+              className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+            />
+            <div>
+              <div className="text-xs font-semibold text-slate-900">
+                Vytisknout účtenku na WiFi tiskárně
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {printerState.deviceName || 'Nastavte WiFi tiskárnu v hlavičce'}
+              </div>
+            </div>
+          </div>
+          <Wifi className="h-4 w-4 shrink-0 text-teal-700" />
+        </label>
 
         <div className="flex items-baseline justify-between pt-0.5">
           <span className="text-sm font-medium text-slate-600">Celkem</span>
@@ -517,10 +660,12 @@ export function PosView({
           {submitting
             ? 'Ukládám na server…'
             : eetRequested && totalAmount !== null
-              ? isPrinterReady && customer.autoPrintOnSale
-                ? 'Uložit · EET + BT tisk'
+              ? printReceipt
+                ? 'Uložit · EET + WiFi tisk'
                 : 'Uložit a odeslat EET'
-              : 'Uložit bez EET'}
+              : printReceipt
+                ? 'Uložit + WiFi tisk'
+                : 'Uložit bez tisku'}
         </button>
       </div>
     </div>
@@ -528,185 +673,401 @@ export function PosView({
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:py-6">
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_390px] xl:grid-cols-[1fr_420px]">
-        {/* Left: Category tabs + Lazy-loaded Products */}
-        <div className="min-w-0 space-y-4">
-          {/* Customer, Register & EET environment context strip */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="font-semibold text-slate-800">{customer.stallName}</span>
-              <span aria-hidden="true">·</span>
-              <span>{customer.isVatPayer ? 'Plátce DPH' : 'Neplátce DPH'}</span>
-              <span aria-hidden="true">·</span>
-              <span
-                className={
-                  customer.eetEnvironment === 'production'
-                    ? 'font-semibold text-teal-800'
-                    : 'font-semibold text-amber-800'
-                }
-              >
-                EET {customer.eetEnvironment === 'production' ? 'Ostré' : 'Playground'}
-                {!customer.eetEnabled
-                  ? ' (vypnuto)'
-                  : customer.simulateOffline
-                    ? ' (offline test)'
-                    : ''}
-              </span>
-              {registers.length > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <select
-                    aria-label="Aktivní pokladna"
-                    value={customer.activeRegisterId ?? registers[0].id}
-                    onChange={(e) => onSelectRegister(e.target.value)}
-                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-teal-700 focus:outline-none"
-                  >
-                    {registers.map((reg) => (
-                      <option key={reg.id} value={reg.id}>
-                        {reg.name} ({reg.idPokl})
-                      </option>
-                    ))}
-                  </select>
-                </>
-              )}
-            </div>
-            <span className="tabular-nums">
-              {productsTotal > 0 ? `Zobrazeno ${products.length} z ${productsTotal}` : ''}
+      {/* Top Sub-Navigation inside Pokladna: Prodej | Seznam účtenek */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div
+          className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs"
+          role="tablist"
+          aria-label="Režim pokladny"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'sale'}
+            onClick={() => setSubTab('sale')}
+            className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+              subTab === 'sale'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:text-slate-950'
+            }`}
+          >
+            <Store className="h-4 w-4 shrink-0" />
+            <span>Prodej</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'receipts'}
+            onClick={() => setSubTab('receipts')}
+            className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+              subTab === 'receipts'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:text-slate-950'
+            }`}
+          >
+            <ReceiptText className="h-4 w-4 shrink-0" />
+            <span>
+              Seznam účtenek{recentTotal > 0 ? ` (${recentTotal})` : ''}
             </span>
+          </button>
+        </div>
+
+        {/* Customer, Register & EET environment context strip */}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+          <span className="font-semibold text-slate-800">{customer.stallName}</span>
+          <span aria-hidden="true">·</span>
+          <span
+            className={
+              customer.eetEnvironment === 'production'
+                ? 'font-semibold text-teal-800'
+                : 'font-semibold text-amber-800'
+            }
+          >
+            EET {customer.eetEnvironment === 'production' ? 'Ostré' : 'Playground'}
+            {!customer.eetEnabled
+              ? ' (vypnuto)'
+              : customer.simulateOffline
+                ? ' (offline test)'
+                : ''}
+          </span>
+          {registers.length > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <select
+                aria-label="Aktivní pokladna"
+                value={customer.activeRegisterId ?? registers[0].id}
+                onChange={(e) => onSelectRegister(e.target.value)}
+                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-teal-700 focus:outline-none"
+              >
+                {registers.map((reg) => (
+                  <option key={reg.id} value={reg.id}>
+                    {reg.name} ({reg.idPokl})
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+        </div>
+      </div>
+
+      {subTab === 'receipts' ? (
+        /* ALL RECEIPTS LIST WITH 1-CLICK WIFI REPRINT */
+        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
+            <div>
+              <h1 className="font-display text-base font-bold text-slate-900">
+                Všechny vystavené účtenky
+              </h1>
+              <p className="text-xs text-slate-500">
+                Kliknutím na doklad zobrazíte QR kód a detail, nebo jej ihned znovu vytiskněte na
+                WiFi tiskárně.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={receiptSearch}
+                  onChange={(e) => setReceiptSearch(e.target.value)}
+                  placeholder="Hledat číslo dokladu či položku…"
+                  className="min-h-[40px] w-56 rounded-xl border border-slate-200 bg-[#f4f5f7] py-1.5 pr-3 pl-9 text-xs text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none sm:w-64"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadRecentReceipts(0, false, receiptSearch)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingReceipts ? 'animate-spin' : ''}`} />
+                <span>Obnovit</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenPrinterModal}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+              >
+                <Wifi className="h-3.5 w-3.5" />
+                <span>{printerState.deviceName || 'WiFi tiskárna'}</span>
+              </button>
+            </div>
           </div>
 
-          {/* Horizontal scrollable Category selector (lazy loads products on click) */}
-          {loadingCategories ? (
-            <div className="flex items-center gap-2 py-4 text-xs text-slate-500">
+          {loadingReceipts && recentReceipts.length === 0 ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-500">
               <Loader2 className="h-4 w-4 animate-spin text-teal-700" />
-              <span>Načítám kategorie…</span>
+              <span>Načítám seznam účtenek…</span>
             </div>
-          ) : categories.length === 0 ? (
-            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center">
-              <p className="text-sm font-semibold text-slate-800">Zatím nemáte žádné kategorie</p>
-              <p className="mt-1 text-xs text-slate-500">
-                V záložce Sortiment si vytvořte vlastní kategorie a položky s daňovou sazbou.
+          ) : recentReceipts.length === 0 ? (
+            <div className="px-5 py-12 text-center">
+              <ReceiptText className="mx-auto h-8 w-8 text-slate-300" />
+              <p className="mt-2 text-sm font-medium text-slate-700">
+                {receiptSearch
+                  ? 'Žádná účtenka neodpovídá zadanému hledání.'
+                  : 'Zatím nebyla vystavena žádná účtenka.'}
               </p>
             </div>
           ) : (
             <>
-              <div
-                className="flex items-center gap-1.5 overflow-x-auto pb-1"
-                role="tablist"
-                aria-label="Kategorie produktů"
-              >
-                {categories.map((cat) => {
-                  const active = cat.id === selectedCategoryId;
+              <ul className="divide-y divide-slate-100">
+                {recentReceipts.map((r) => {
+                  const isReprinting = printingReceiptId === r.id;
                   return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setSelectedCategoryId(cat.id)}
-                      className={`min-h-[44px] rounded-xl px-4 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-slate-900 text-white shadow-xs'
-                          : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
+                    <li
+                      key={r.id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 hover:bg-slate-50/80"
                     >
-                      {cat.name}{' '}
-                      <span
-                        className={`ml-1 font-mono text-xs tabular-nums ${
-                          active ? 'text-slate-300' : 'text-slate-400'
-                        }`}
+                      <button
+                        type="button"
+                        onClick={() => void onOpenReceipt(r.id)}
+                        className="min-w-0 flex-1 text-left"
                       >
-                        {cat.productCount}
-                      </span>
-                    </button>
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                          <span className="font-mono text-sm font-bold text-slate-950 tabular-nums">
+                            {r.receiptNumber}
+                          </span>
+                          {r.isStorno && (
+                            <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                              STORNO
+                            </span>
+                          )}
+                          <span className="text-xs text-slate-500 tabular-nums">
+                            {formatDateTimeCs(r.createdAt)}
+                          </span>
+                          <span className="text-xs font-medium text-slate-700">
+                            {paymentMethodLabel(r.paymentMethod)}
+                          </span>
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              r.eetStatus === 'sent_immediate' || r.eetStatus === 'sent_delayed'
+                                ? 'text-teal-700'
+                                : r.eetStatus === 'pending_offline'
+                                  ? 'text-amber-700'
+                                  : 'text-slate-400'
+                            }`}
+                          >
+                            {eetDeliveryStatusLabel(r.eetStatus)}
+                          </span>
+                          {r.printedAt && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-800">
+                              <Check className="h-3 w-3" />
+                              Vytištěno
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate text-xs text-slate-500">
+                          {r.itemsPreview || `${r.itemsCount} ks`}
+                          {r.registerName ? ` · ${r.registerName}` : ''}
+                        </div>
+                      </button>
+
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <div
+                          className={`font-mono text-sm font-bold tabular-nums ${
+                            r.isStorno ? 'text-rose-700' : 'text-slate-950'
+                          }`}
+                        >
+                          {r.isSummaryOnly || r.totalAmount === null
+                            ? 'Sumární'
+                            : formatCzkFixed(r.totalAmount)}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void onOpenReceipt(r.id)}
+                          title="Zobrazit QR kód a detail dokladu"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <QrCode className="h-3.5 w-3.5 text-teal-700" />
+                          <span className="hidden sm:inline">QR / Detail</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(printingReceiptId)}
+                          onClick={() => void handleQuickReprint(r.id)}
+                          title="Opakovaný tisk účtenky na WiFi tiskárně"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                        >
+                          {isReprinting ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Printer className="h-3.5 w-3.5" />
+                          )}
+                          <span>{isReprinting ? 'Tisknu…' : 'Znovu tisk'}</span>
+                        </button>
+                      </div>
+                    </li>
                   );
                 })}
-              </div>
+              </ul>
 
-              {/* Lazy-loaded Products Grid */}
-              {loadingProducts && products.length === 0 ? (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  {[1, 2, 3, 4].map((n) => (
-                    <div
-                      key={n}
-                      className="h-28 animate-pulse rounded-2xl border border-slate-200 bg-white p-4"
-                    />
-                  ))}
+              {recentHasMore && (
+                <div className="border-t border-slate-100 p-4 text-center">
+                  <button
+                    type="button"
+                    disabled={loadingReceipts}
+                    onClick={() =>
+                      void loadRecentReceipts(recentReceipts.length, true, receiptSearch)
+                    }
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    {loadingReceipts ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4" />
+                    )}
+                    <span>
+                      Načíst další účtenky ({recentTotal - recentReceipts.length} zbývá)
+                    </span>
+                  </button>
                 </div>
-              ) : products.length === 0 ? (
-                <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center">
-                  <p className="text-sm font-medium text-slate-700">
-                    Kategorie „{activeCategoryName}“ neobsahuje žádné aktivní položky.
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Přidejte položku v záložce Sortiment.
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
-                    {products.map((product) => (
-                      <button
-                        key={product.id}
-                        type="button"
-                        onClick={() => openProductEntry(product)}
-                        className="flex min-h-[116px] flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 text-left transition-all hover:border-teal-700/50 active:scale-[0.98]"
-                      >
-                        <div className="line-clamp-2 font-display text-[15px] font-bold leading-snug text-slate-900">
-                          {product.name}
-                        </div>
-
-                        <div className="mt-3 flex items-baseline justify-between gap-2">
-                          <span className="font-mono text-base font-bold text-slate-950 tabular-nums">
-                            {product.defaultPrice !== null
-                              ? formatCzk(product.defaultPrice)
-                              : 'Cena ručně'}
-                          </span>
-                          <span className="font-mono text-[11px] font-medium text-slate-500 tabular-nums">
-                            DPH {product.vatRate} %
-                          </span>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-
-                  {hasMoreProducts && selectedCategoryId && (
-                    <div className="pt-2 text-center">
-                      <button
-                        type="button"
-                        disabled={loadingProducts}
-                        onClick={() =>
-                          loadCategoryProducts(selectedCategoryId, products.length, true)
-                        }
-                        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-                      >
-                        {loadingProducts ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <ChevronDown className="h-4 w-4" />
-                        )}
-                        <span>
-                          Načíst další položky ({productsTotal - products.length} zbývá)
-                        </span>
-                      </button>
-                    </div>
-                  )}
-                </>
               )}
             </>
           )}
-        </div>
+        </section>
+      ) : (
+        /* SALE TAB: Category tabs + Products Grid + Cart Panel */
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_390px] xl:grid-cols-[1fr_420px]">
+          <div className="min-w-0 space-y-4">
+            <div className="flex items-center justify-between text-xs text-slate-500">
+              <span>{customer.isVatPayer ? 'Plátce DPH' : 'Neplátce DPH'}</span>
+              <span className="tabular-nums">
+                {productsTotal > 0 ? `Zobrazeno ${products.length} z ${productsTotal}` : ''}
+              </span>
+            </div>
 
-        {/* Right: Persistent Cart Panel on Desktop */}
-        <aside className="hidden lg:block">
-          <div className="sticky top-20 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-            {renderCartPanel()}
+            {loadingCategories ? (
+              <div className="flex items-center gap-2 py-4 text-xs text-slate-500">
+                <Loader2 className="h-4 w-4 animate-spin text-teal-700" />
+                <span>Načítám kategorie…</span>
+              </div>
+            ) : categories.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center">
+                <p className="text-sm font-semibold text-slate-800">
+                  Zatím nemáte žádné kategorie
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  V záložce Sortiment si vytvořte vlastní kategorie a položky s daňovou sazbou.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div
+                  className="flex items-center gap-1.5 overflow-x-auto pb-1"
+                  role="tablist"
+                  aria-label="Kategorie produktů"
+                >
+                  {categories.map((cat) => {
+                    const active = cat.id === selectedCategoryId;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setSelectedCategoryId(cat.id)}
+                        className={`min-h-[44px] rounded-xl px-4 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          active
+                            ? 'bg-slate-900 text-white shadow-xs'
+                            : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {cat.name}{' '}
+                        <span
+                          className={`ml-1 font-mono text-xs tabular-nums ${
+                            active ? 'text-slate-300' : 'text-slate-400'
+                          }`}
+                        >
+                          {cat.productCount}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {loadingProducts && products.length === 0 ? (
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    {[1, 2, 3, 4].map((n) => (
+                      <div
+                        key={n}
+                        className="h-28 animate-pulse rounded-2xl border border-slate-200 bg-white p-4"
+                      />
+                    ))}
+                  </div>
+                ) : products.length === 0 ? (
+                  <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center">
+                    <p className="text-sm font-medium text-slate-700">
+                      Kategorie „{activeCategoryName}“ neobsahuje žádné aktivní položky.
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Přidejte položku v záložce Sortiment.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+                      {products.map((product) => (
+                        <button
+                          key={product.id}
+                          type="button"
+                          onClick={() => openProductEntry(product)}
+                          className="flex min-h-[116px] flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 text-left transition-all hover:border-teal-700/50 active:scale-[0.98]"
+                        >
+                          <div className="line-clamp-2 font-display text-[15px] font-bold leading-snug text-slate-900">
+                            {product.name}
+                          </div>
+
+                          <div className="mt-3 flex items-baseline justify-between gap-2">
+                            <span className="font-mono text-base font-bold text-slate-950 tabular-nums">
+                              {product.defaultPrice !== null
+                                ? formatCzk(product.defaultPrice)
+                                : 'Cena ručně'}
+                            </span>
+                            <span className="font-mono text-[11px] font-medium text-slate-500 tabular-nums">
+                              DPH {product.vatRate} %
+                            </span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+
+                    {hasMoreProducts && selectedCategoryId && (
+                      <div className="pt-2 text-center">
+                        <button
+                          type="button"
+                          disabled={loadingProducts}
+                          onClick={() =>
+                            loadCategoryProducts(selectedCategoryId, products.length, true)
+                          }
+                          className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                        >
+                          {loadingProducts ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <ChevronDown className="h-4 w-4" />
+                          )}
+                          <span>
+                            Načíst další položky ({productsTotal - products.length} zbývá)
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </>
+            )}
           </div>
-        </aside>
-      </div>
 
-      {/* Mobile Floating Cart Trigger (only when cart has items) */}
-      {totalCount > 0 && (
+          {/* Right: Persistent Cart Panel on Desktop */}
+          <aside className="hidden lg:block">
+            <div className="sticky top-20 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+              {renderCartPanel()}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Mobile Floating Cart Trigger (only on sale tab when cart has items) */}
+      {subTab === 'sale' && totalCount > 0 && (
         <div className="fixed right-4 bottom-18 left-4 z-30 lg:hidden">
           <button
             type="button"
@@ -740,7 +1101,7 @@ export function PosView({
         >
           <div className="flex max-h-[88vh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl pb-safe">
             <div className="flex items-center justify-between px-4 pt-3">
-              <div className="h-1.5 w-10 rounded-full bg-slate-300 mx-auto" />
+              <div className="mx-auto h-1.5 w-10 rounded-full bg-slate-300" />
               <button
                 type="button"
                 onClick={() => setMobileCartOpen(false)}
@@ -755,7 +1116,7 @@ export function PosView({
         </div>
       )}
 
-      {/* Mobile-First Product Price Entry + EET Choice Bottom Sheet */}
+      {/* Mobile-First Product Price Entry + EET + Print Choice Bottom Sheet */}
       {entryProduct && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 p-0 backdrop-blur-xs sm:items-center sm:p-4"
@@ -766,7 +1127,7 @@ export function PosView({
             if (e.target === e.currentTarget) setEntryProduct(null);
           }}
         >
-          <div className="w-full max-w-sm overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl pb-safe">
+          <div className="max-h-[94vh] w-full max-w-sm overflow-y-auto rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl pb-safe">
             <div className="flex items-start justify-between border-b border-slate-200 px-5 py-3.5">
               <div className="min-w-0 pr-2">
                 <h2 className="truncate font-display text-base font-bold text-slate-950">
@@ -830,14 +1191,58 @@ export function PosView({
                     key={key}
                     type="button"
                     onClick={() => handleNumpad(key)}
-                    className="flex min-h-[48px] items-center justify-center rounded-xl border border-slate-200 bg-white font-mono text-lg font-semibold text-slate-900 transition-colors hover:bg-slate-50 active:bg-slate-100"
+                    className="flex min-h-[46px] items-center justify-center rounded-xl border border-slate-200 bg-white font-mono text-lg font-semibold text-slate-900 transition-colors hover:bg-slate-50 active:bg-slate-100"
                   >
                     {key === 'BS' ? '⌫' : key === 'C' ? 'Smazat' : key}
                   </button>
                 ))}
               </div>
 
-              {/* Direct EET Yes/No choice + Payment selector */}
+              {/* Payment selector: ONLY QR Platba (first) and Hotově */}
+              {parsedEntryPrice !== null && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+                    {(
+                      [
+                        { id: 'qr', label: 'QR Platba', Icon: QrCode },
+                        { id: 'cash', label: 'Hotově', Icon: Banknote },
+                      ] as const
+                    ).map(({ id, label, Icon }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setEntryPayment(id)}
+                        className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                          entryPayment === id
+                            ? 'bg-white text-slate-950 shadow-xs'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {entryPayment === 'qr' && entrySpaydPayload && entryTotalAmount !== null && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setZoomedQr({ payload: entrySpaydPayload, amount: entryTotalAmount })
+                      }
+                      className="flex w-full items-center justify-between rounded-xl border border-teal-200 bg-teal-50/50 px-3 py-2 text-left text-xs font-semibold text-teal-900 hover:bg-teal-50"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <QrCode className="h-4 w-4 text-teal-700" />
+                        Zobrazit velký QR kód na displeji ({formatCzk(entryTotalAmount)})
+                      </span>
+                      <Maximize2 className="h-3.5 w-3.5 text-teal-700" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Direct EET Yes/No choice */}
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-[#f9fafb] px-3 py-2">
                 <span className="text-xs font-semibold text-slate-800">Evidovat EET?</span>
                 <div className="flex gap-1">
@@ -867,30 +1272,21 @@ export function PosView({
                 </div>
               </div>
 
-              {parsedEntryPrice !== null && (
-                <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
-                  {(
-                    [
-                      { id: 'cash', label: 'Hotově' },
-                      { id: 'qr', label: 'QR Platba' },
-                      { id: 'card', label: 'Karta' },
-                    ] as const
-                  ).map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setEntryPayment(p.id)}
-                      className={`min-h-[36px] rounded-lg text-xs font-semibold transition-colors ${
-                        entryPayment === p.id
-                          ? 'bg-white text-slate-950 shadow-xs'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
+              {/* Explicit WiFi print checkbox */}
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-[#f9fafb] px-3 py-2">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={entryPrintReceipt}
+                    onChange={(e) => setEntryPrintReceipt(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                  />
+                  <span className="text-xs font-semibold text-slate-800">
+                    Vytisknout účtenku (WiFi)
+                  </span>
                 </div>
-              )}
+                <Wifi className="h-3.5 w-3.5 text-teal-700" />
+              </label>
 
               {/* Primary 1-tap Save vs Add to Cart */}
               <div className="grid grid-cols-2 gap-2 pt-1">
@@ -910,13 +1306,63 @@ export function PosView({
                   {submitting
                     ? 'Ukládám…'
                     : parsedEntryPrice === null
-                      ? 'Uložit sumárně'
+                      ? entryPrintReceipt
+                        ? 'Uložit + tisk'
+                        : 'Uložit sumárně'
                       : entryEet
-                        ? 'Uložit + EET'
-                        : 'Uložit bez EET'}
+                        ? entryPrintReceipt
+                          ? 'Uložit · EET + tisk'
+                          : 'Uložit + EET'
+                        : entryPrintReceipt
+                          ? 'Uložit + tisk'
+                          : 'Uložit bez tisku'}
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen QR Zoom Overlay for Customer Display */}
+      {zoomedQr && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Zvětšený QR kód pro platbu"
+          onClick={() => setZoomedQr(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl bg-white p-6 text-center shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold tracking-wide text-teal-800 uppercase">
+                QR Platba (SPAYD)
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoomedQr(null)}
+                aria-label="Zavřít zvětšený QR kód"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-3 flex justify-center">
+              <QrCanvas value={zoomedQr.payload} size={260} label="QR Platba SPAYD" />
+            </div>
+            <div className="mt-4 font-mono text-2xl font-extrabold text-slate-950 tabular-nums">
+              {formatCzkFixed(zoomedQr.amount)}
+            </div>
+            <p className="mt-1 text-xs text-slate-500">{customer.stallName}</p>
+            <button
+              type="button"
+              onClick={() => setZoomedQr(null)}
+              className="mt-5 min-h-[46px] w-full rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800"
+            >
+              Zavřít QR kód
+            </button>
           </div>
         </div>
       )}

@@ -26,6 +26,12 @@ import {
   testEetConnection,
 } from './eetEngine.ts';
 import { generateAccountingExcelBuffer } from './excelExport.ts';
+import {
+  buildServerReceiptEscPos,
+  buildServerTestSlipEscPos,
+  sendEscPosToWifiPrinter,
+  validateWifiPrinterTarget,
+} from './wifiPrinter.ts';
 
 function parseVatRate(val: unknown): VatRate | null {
   const n = Number(val);
@@ -170,6 +176,22 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       patch.diacriticsMode = body.diacriticsMode;
     }
     if (typeof body.autoPrintOnSale === 'boolean') patch.autoPrintOnSale = body.autoPrintOnSale;
+    if (
+      body.wifiPrinterMode === 'browser' ||
+      body.wifiPrinterMode === 'tcp' ||
+      body.wifiPrinterMode === 'virtual'
+    ) {
+      patch.wifiPrinterMode = body.wifiPrinterMode;
+    }
+    if (typeof body.wifiPrinterHost === 'string') {
+      patch.wifiPrinterHost = body.wifiPrinterHost.trim().slice(0, 120);
+    }
+    if (body.wifiPrinterPort !== undefined && body.wifiPrinterPort !== '') {
+      const portNum = Math.round(Number(body.wifiPrinterPort));
+      if (Number.isFinite(portNum) && portNum >= 1 && portNum <= 65535) {
+        patch.wifiPrinterPort = portNum;
+      }
+    }
     return patch;
   }
 
@@ -1124,6 +1146,25 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
   );
 
   app.get(
+    '/api/receipts/recent',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 25));
+      const offset = Math.max(0, Number(req.query.offset) || 0);
+      const search = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '';
+
+      res.json(
+        await store.listRecentReceipts({
+          customerId: req.customerId!,
+          limit,
+          offset,
+          search,
+        })
+      );
+    })
+  );
+
+  app.get(
     '/api/receipts/:id',
     requireAuth,
     asyncRoute(async (req, res) => {
@@ -1332,6 +1373,151 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         return;
       }
       res.json({ printedAt: updated.printedAt });
+    })
+  );
+
+  // ---- WiFi Printer (RAW TCP/IP ESC/POS port 9100) ----
+
+  app.post(
+    '/api/printer/print',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const customer = await store.getCustomerProfile(req.customerId!);
+      if (!customer) {
+        res.status(404).json({ error: 'Zákazník nenalezen.' });
+        return;
+      }
+      const receiptId = typeof req.body?.receiptId === 'string' ? req.body.receiptId.trim() : '';
+      if (!receiptId) {
+        res.status(400).json({ error: 'Chybí ID účtenky pro tisk.' });
+        return;
+      }
+      const receipt = await store.getReceiptDetail(customer.id, receiptId);
+      if (!receipt) {
+        res.status(404).json({ error: 'Účtenka nebyla nalezena.' });
+        return;
+      }
+
+      const host =
+        typeof req.body?.host === 'string' && req.body.host.trim()
+          ? req.body.host.trim()
+          : customer.wifiPrinterHost;
+      const port =
+        req.body?.port !== undefined && req.body.port !== ''
+          ? Number(req.body.port)
+          : customer.wifiPrinterPort;
+
+      const targetCheck = validateWifiPrinterTarget(host, port);
+      if (targetCheck.error || !targetCheck.host || !targetCheck.port) {
+        res.status(400).json({ error: targetCheck.error || 'Neplatná adresa WiFi tiskárny.' });
+        return;
+      }
+
+      const payload = buildServerReceiptEscPos(receipt, customer);
+      const sendRes = await sendEscPosToWifiPrinter({
+        host: targetCheck.host,
+        port: targetCheck.port,
+        payload,
+      });
+      if (!sendRes.ok) {
+        res.status(502).json({ error: sendRes.message });
+        return;
+      }
+
+      const printedAt = new Date().toISOString();
+      await store.updateReceipt(customer.id, receipt.id, (curr) => ({
+        ...curr,
+        printedAt,
+      }));
+      res.json({ ok: true, printedAt, message: sendRes.message });
+    })
+  );
+
+  app.post(
+    '/api/printer/print-raw',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const customer = await store.getCustomerProfile(req.customerId!);
+      if (!customer) {
+        res.status(404).json({ error: 'Zákazník nenalezen.' });
+        return;
+      }
+      const payloadBase64 =
+        typeof req.body?.payloadBase64 === 'string' ? req.body.payloadBase64.trim() : '';
+      if (!payloadBase64 || payloadBase64.length > 90_000) {
+        res.status(400).json({ error: 'Chybí nebo je příliš velký tiskový obsah (max 64 KB).' });
+        return;
+      }
+
+      const host =
+        typeof req.body?.host === 'string' && req.body.host.trim()
+          ? req.body.host.trim()
+          : customer.wifiPrinterHost;
+      const port =
+        req.body?.port !== undefined && req.body.port !== ''
+          ? Number(req.body.port)
+          : customer.wifiPrinterPort;
+
+      const targetCheck = validateWifiPrinterTarget(host, port);
+      if (targetCheck.error || !targetCheck.host || !targetCheck.port) {
+        res.status(400).json({ error: targetCheck.error || 'Neplatná adresa WiFi tiskárny.' });
+        return;
+      }
+
+      const payload = Buffer.from(payloadBase64, 'base64');
+      if (payload.length === 0 || payload.length > 65_536) {
+        res.status(400).json({ error: 'Neplatná velikost tiskových dat.' });
+        return;
+      }
+
+      const sendRes = await sendEscPosToWifiPrinter({
+        host: targetCheck.host,
+        port: targetCheck.port,
+        payload,
+      });
+      if (!sendRes.ok) {
+        res.status(502).json({ error: sendRes.message });
+        return;
+      }
+      res.json({ ok: true, message: sendRes.message });
+    })
+  );
+
+  app.post(
+    '/api/printer/test',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const customer = await store.getCustomerProfile(req.customerId!);
+      if (!customer) {
+        res.status(404).json({ error: 'Zákazník nenalezen.' });
+        return;
+      }
+      const host =
+        typeof req.body?.host === 'string' && req.body.host.trim()
+          ? req.body.host.trim()
+          : customer.wifiPrinterHost;
+      const port =
+        req.body?.port !== undefined && req.body.port !== ''
+          ? Number(req.body.port)
+          : customer.wifiPrinterPort;
+
+      const targetCheck = validateWifiPrinterTarget(host, port);
+      if (targetCheck.error || !targetCheck.host || !targetCheck.port) {
+        res.status(400).json({ error: targetCheck.error || 'Neplatná adresa WiFi tiskárny.' });
+        return;
+      }
+
+      const slip = buildServerTestSlipEscPos(customer);
+      const sendRes = await sendEscPosToWifiPrinter({
+        host: targetCheck.host,
+        port: targetCheck.port,
+        payload: slip,
+      });
+      if (!sendRes.ok) {
+        res.status(502).json({ error: sendRes.message });
+        return;
+      }
+      res.json({ ok: true, message: sendRes.message });
     })
   );
 

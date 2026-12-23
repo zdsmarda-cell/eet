@@ -89,6 +89,15 @@ function mapCustomerRow(row: RowDataPacket): CustomerProfile {
         ? row.diacritics_mode
         : 'ascii',
     autoPrintOnSale: Boolean(row.auto_print),
+    wifiPrinterMode:
+      row.wifi_printer_mode === 'tcp' || row.wifi_printer_mode === 'virtual'
+        ? row.wifi_printer_mode
+        : 'browser',
+    wifiPrinterHost: String(row.wifi_printer_host || ''),
+    wifiPrinterPort:
+      Number(row.wifi_printer_port) >= 1 && Number(row.wifi_printer_port) <= 65535
+        ? Number(row.wifi_printer_port)
+        : 9100,
     lastLoginAt: row.last_login_at ? toIso(row.last_login_at) : null,
     createdAt: toIso(row.created_at),
   };
@@ -136,6 +145,9 @@ const SCHEMA_STATEMENTS = [
     paper_width SMALLINT NOT NULL DEFAULT 58,
     diacritics_mode ENUM('ascii', 'cp852', 'utf8') NOT NULL DEFAULT 'ascii',
     auto_print TINYINT(1) NOT NULL DEFAULT 1,
+    wifi_printer_mode ENUM('browser', 'tcp', 'virtual') NOT NULL DEFAULT 'browser',
+    wifi_printer_host VARCHAR(120) NOT NULL DEFAULT '',
+    wifi_printer_port INT NOT NULL DEFAULT 9100,
     receipt_seq_year INT NOT NULL DEFAULT 2026,
     receipt_seq_num INT NOT NULL DEFAULT 0,
     last_login_at DATETIME(3) NULL,
@@ -290,6 +302,15 @@ export class MariaDbRepository implements DataStore {
       );
       await conn.execute(
         'ALTER TABLE customers ADD COLUMN IF NOT EXISTS last_login_at DATETIME(3) NULL AFTER receipt_seq_num'
+      );
+      await conn.execute(
+        "ALTER TABLE customers ADD COLUMN IF NOT EXISTS wifi_printer_mode ENUM('browser', 'tcp', 'virtual') NOT NULL DEFAULT 'browser' AFTER auto_print"
+      );
+      await conn.execute(
+        "ALTER TABLE customers ADD COLUMN IF NOT EXISTS wifi_printer_host VARCHAR(120) NOT NULL DEFAULT '' AFTER wifi_printer_mode"
+      );
+      await conn.execute(
+        'ALTER TABLE customers ADD COLUMN IF NOT EXISTS wifi_printer_port INT NOT NULL DEFAULT 9100 AFTER wifi_printer_host'
       );
       // Ensure default admin account exists when no admin is present yet
       const [admRows] = await conn.execute<RowDataPacket[]>(
@@ -534,6 +555,9 @@ export class MariaDbRepository implements DataStore {
       ['paperWidth', 'paper_width', (v) => Number(v)],
       ['diacriticsMode', 'diacritics_mode', (v) => String(v)],
       ['autoPrintOnSale', 'auto_print', (v) => (v ? 1 : 0)],
+      ['wifiPrinterMode', 'wifi_printer_mode', (v) => String(v)],
+      ['wifiPrinterHost', 'wifi_printer_host', (v) => String(v)],
+      ['wifiPrinterPort', 'wifi_printer_port', (v) => Number(v)],
     ];
 
     const sets: string[] = [];
@@ -1424,7 +1448,7 @@ export class MariaDbRepository implements DataStore {
         r.id, r.receipt_number, r.created_at, DATE_FORMAT(r.sale_date, '%Y-%m-%d') AS sale_date_str,
         r.register_name, r.id_pokl, r.total_amount, r.is_summary_only, r.payment_method,
         r.eet_requested, r.eet_status, r.eet_environment, r.eet_fik,
-        r.eet_generated_offline_at, r.eet_sent_at,
+        r.eet_generated_offline_at, r.eet_sent_at, r.printed_at,
         r.is_storno, r.storno_of_receipt_number, r.stornoed_by_receipt_no,
         COALESCE(SUM(ri.quantity), 0) AS items_count,
         GROUP_CONCAT(CONCAT(ri.quantity, '× ', ri.name) SEPARATOR ', ') AS items_preview
@@ -1457,6 +1481,76 @@ export class MariaDbRepository implements DataStore {
       stornoedByReceiptNumber: r.stornoed_by_receipt_no ? String(r.stornoed_by_receipt_no) : undefined,
       itemsCount: Number(r.items_count || 0),
       itemsPreview: String(r.items_preview || ''),
+      printedAt: toIsoNullable(r.printed_at),
+    }));
+
+    return { items, total, hasMore: offsetInt + items.length < total };
+  }
+
+  async listRecentReceipts(params: {
+    customerId: string;
+    limit: number;
+    offset: number;
+    search?: string;
+  }): Promise<{ items: ReceiptListItem[]; total: number; hasMore: boolean }> {
+    const q = (params.search ?? '').trim();
+    const hasSearch = q.length > 0;
+    const like = `%${q}%`;
+    const searchSql = hasSearch
+      ? `AND (r.receipt_number LIKE ? OR r.register_name LIKE ? OR EXISTS (SELECT 1 FROM receipt_items ri2 WHERE ri2.receipt_id = r.id AND ri2.name LIKE ?))`
+      : '';
+    const baseArgs: SqlParam[] = hasSearch
+      ? [params.customerId, like, like, like]
+      : [params.customerId];
+
+    const [countRows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT COUNT(*) AS cnt FROM receipts r WHERE r.customer_id = ? ${searchSql}`,
+      baseArgs
+    );
+    const total = Number(countRows[0]?.cnt ?? 0);
+
+    const limitInt = Math.max(1, Math.min(100, Math.floor(params.limit)));
+    const offsetInt = Math.max(0, Math.floor(params.offset));
+
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT
+        r.id, r.receipt_number, r.created_at, DATE_FORMAT(r.sale_date, '%Y-%m-%d') AS sale_date_str,
+        r.register_name, r.id_pokl, r.total_amount, r.is_summary_only, r.payment_method,
+        r.eet_requested, r.eet_status, r.eet_environment, r.eet_fik,
+        r.eet_generated_offline_at, r.eet_sent_at, r.printed_at,
+        r.is_storno, r.storno_of_receipt_number, r.stornoed_by_receipt_no,
+        COALESCE(SUM(ri.quantity), 0) AS items_count,
+        GROUP_CONCAT(CONCAT(ri.quantity, '× ', ri.name) SEPARATOR ', ') AS items_preview
+      FROM receipts r
+      LEFT JOIN receipt_items ri ON ri.receipt_id = r.id
+      WHERE r.customer_id = ? ${searchSql}
+      GROUP BY r.id
+      ORDER BY r.created_at DESC
+      LIMIT ? OFFSET ?`,
+      [...baseArgs, limitInt, offsetInt]
+    );
+
+    const items: ReceiptListItem[] = rows.map((r) => ({
+      id: String(r.id),
+      receiptNumber: String(r.receipt_number),
+      createdAt: toIso(r.created_at),
+      saleDate: String(r.sale_date_str),
+      registerName: String(r.register_name || r.id_pokl || ''),
+      totalAmount: r.total_amount === null ? null : Number(r.total_amount),
+      isSummaryOnly: Boolean(r.is_summary_only),
+      paymentMethod: r.payment_method as PaymentMethod,
+      eetRequested: Boolean(r.eet_requested),
+      eetStatus: r.eet_status as EetDeliveryStatus,
+      eetEnvironment: (r.eet_environment === 'production' ? 'production' : 'playground') as EetEnvironment,
+      eetFik: r.eet_fik ? String(r.eet_fik) : undefined,
+      eetGeneratedOfflineAt: toIsoNullable(r.eet_generated_offline_at),
+      eetSentAt: toIsoNullable(r.eet_sent_at),
+      isStorno: Boolean(r.is_storno),
+      stornoOfReceiptNumber: r.storno_of_receipt_number ? String(r.storno_of_receipt_number) : undefined,
+      stornoedByReceiptNumber: r.stornoed_by_receipt_no ? String(r.stornoed_by_receipt_no) : undefined,
+      itemsCount: Number(r.items_count || 0),
+      itemsPreview: String(r.items_preview || ''),
+      printedAt: toIsoNullable(r.printed_at),
     }));
 
     return { items, total, hasMore: offsetInt + items.length < total };

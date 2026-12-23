@@ -41,7 +41,6 @@ import {
   formatTimeOnlyCs,
   paymentMethodLabel,
 } from '../lib/format';
-import { buildDailyReportEscPos } from '../lib/bluetoothPrinter';
 import {
   fieldControlClass,
   localizeErrorMessage,
@@ -57,7 +56,19 @@ interface AdminViewProps {
   printerState: PrinterConnectionState;
   dataRevision: number;
   onOpenReceipt: (receiptId: string) => Promise<void>;
-  onPrintDailySummary: (bytes: Uint8Array) => Promise<void>;
+  onReprintReceipt: (receiptId: string) => Promise<void>;
+  onPrintDailySummary: (params: {
+    dateLabel: string;
+    count: number;
+    stornoCount: number;
+    totalNet: number;
+    cashTotal: number;
+    qrTotal: number;
+    cardTotal: number;
+    eetImmediate: number;
+    eetDelayed: number;
+    pendingEet: number;
+  }) => Promise<void>;
   onOpenPrinterModal: () => void;
   onSaveCustomer: (
     partial: Partial<Omit<CustomerProfile, 'id' | 'email' | 'role' | 'createdAt'>>
@@ -98,6 +109,7 @@ export function AdminView({
   printerState,
   dataRevision,
   onOpenReceipt,
+  onReprintReceipt,
   onPrintDailySummary,
   onOpenPrinterModal,
   onSaveCustomer,
@@ -122,6 +134,7 @@ export function AdminView({
   const [expandedDate, setExpandedDate] = useState<string | null>(null);
   const [dayReceipts, setDayReceipts] = useState<Record<string, DayReceiptsState>>({});
   const [batchResending, setBatchResending] = useState(false);
+  const [reprintingId, setReprintingId] = useState<string | null>(null);
 
   // ---- Register (Pokladny & EET Certifikáty) Modal State ----
   const [regModal, setRegModal] = useState<{
@@ -320,8 +333,7 @@ export function AdminView({
       onOpenPrinterModal();
       return;
     }
-    const bytes = buildDailyReportEscPos({
-      customer,
+    await onPrintDailySummary({
       dateLabel: formatDayHeadingCs(day.date),
       count: day.receiptCount,
       stornoCount: day.stornoCount,
@@ -333,7 +345,16 @@ export function AdminView({
       eetDelayed: day.eetDelayedCount,
       pendingEet: day.eetPendingCount,
     });
-    await onPrintDailySummary(bytes);
+  };
+
+  const handleQuickReprint = async (receiptId: string) => {
+    if (reprintingId) return;
+    setReprintingId(receiptId);
+    try {
+      await onReprintReceipt(receiptId);
+    } finally {
+      setReprintingId(null);
+    }
   };
 
   // ---- Register Handlers ----
@@ -777,7 +798,7 @@ export function AdminView({
                         <button
                           type="button"
                           onClick={() => handlePrintDayReport(day)}
-                          title="Tisk denní X-uzávěrky na BT tiskárně"
+                          title="Tisk denní X-uzávěrky na WiFi tiskárně"
                           aria-label={`Tisk X-uzávěrky pro ${day.date}`}
                           className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                         >
@@ -829,11 +850,14 @@ export function AdminView({
                           <>
                             <ul className="divide-y divide-slate-100">
                               {recState.items.map((item) => (
-                                <li key={item.id}>
+                                <li
+                                  key={item.id}
+                                  className="flex items-center gap-2 bg-white px-4 py-3 hover:bg-slate-50 sm:px-5"
+                                >
                                   <button
                                     type="button"
                                     onClick={() => onOpenReceipt(item.id)}
-                                    className="flex w-full items-start justify-between gap-3 bg-white px-4 py-3.5 text-left hover:bg-slate-50 sm:px-5"
+                                    className="flex min-w-0 flex-1 items-start justify-between gap-3 text-left"
                                   >
                                     <div className="min-w-0 flex-1 space-y-1">
                                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
@@ -901,6 +925,11 @@ export function AdminView({
                                               Offline od {formatTimeOnlyCs(item.eetGeneratedOfflineAt)}
                                             </span>
                                           )}
+                                        {item.printedAt && (
+                                          <span className="font-medium text-teal-700">
+                                            · Vytištěno
+                                          </span>
+                                        )}
                                       </div>
                                     </div>
 
@@ -925,6 +954,22 @@ export function AdminView({
                                       </div>
                                       <ChevronRight className="h-4 w-4 text-slate-400" />
                                     </div>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(reprintingId)}
+                                    onClick={() => void handleQuickReprint(item.id)}
+                                    title="Opakovaný tisk účtenky na WiFi tiskárně"
+                                    aria-label={`Znovu vytisknout doklad ${item.receiptNumber}`}
+                                    className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-50 shrink-0"
+                                  >
+                                    {reprintingId === item.id ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <Printer className="h-3.5 w-3.5" />
+                                    )}
+                                    <span className="hidden sm:inline">Tisk</span>
                                   </button>
                                 </li>
                               ))}

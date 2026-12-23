@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Bluetooth,
   CheckCircle2,
   KeyRound,
   LogOut,
@@ -8,6 +7,7 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
+  Wifi,
 } from 'lucide-react';
 import type {
   CustomerProfile,
@@ -444,13 +444,13 @@ export function SettingsView({
           </div>
         </section>
 
-        {/* 2. Bluetooth Printer & QR Settings */}
+        {/* 2. WiFi Printer & QR Settings */}
         <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Bluetooth className="h-4 w-4 text-teal-700" />
+              <Wifi className="h-4 w-4 text-teal-700" />
               <h2 className="font-display text-base font-bold text-slate-900">
-                Bluetooth tiskárna a QR kód
+                WiFi tiskárna a QR kód
               </h2>
             </div>
             <button
@@ -459,19 +459,15 @@ export function SettingsView({
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
             >
               <Printer className="h-3.5 w-3.5" />
-              <span>{isPrinterReady ? 'Spravovat BT' : 'Připojit BT'}</span>
+              <span>{isPrinterReady ? 'Nastavit WiFi' : 'Připojit WiFi'}</span>
             </button>
           </div>
 
           <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-[#f4f5f7] px-4 py-3 text-sm">
             <div>
-              <div className="text-xs text-slate-500">Aktivní BT tiskárna</div>
+              <div className="text-xs text-slate-500">Aktivní WiFi tiskárna</div>
               <div className="mt-0.5 font-semibold text-slate-900">
-                {printerState.status === 'connected' && printerState.deviceName}
-                {printerState.status === 'virtual' && 'Virtuální 58mm BT tiskárna'}
-                {printerState.status !== 'connected' &&
-                  printerState.status !== 'virtual' &&
-                  'Nepřipojeno'}
+                {printerState.deviceName || 'Nenastaveno'}
               </div>
             </div>
             {isPrinterReady && <CheckCircle2 className="h-5 w-5 text-teal-700" />}

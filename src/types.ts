@@ -12,6 +12,8 @@ export type PaperWidth = 58 | 80;
 
 export type DiacriticsMode = 'ascii' | 'cp852' | 'utf8';
 
+export type WifiPrinterMode = 'browser' | 'tcp' | 'virtual';
+
 export type EetDeliveryStatus =
   | 'sent_immediate'
   | 'sent_delayed'
@@ -58,6 +60,9 @@ export interface CustomerProfile {
   paperWidth: PaperWidth;
   diacriticsMode: DiacriticsMode;
   autoPrintOnSale: boolean;
+  wifiPrinterMode: WifiPrinterMode;
+  wifiPrinterHost: string;
+  wifiPrinterPort: number;
   lastLoginAt: string | null;
   createdAt: string;
 }
@@ -169,6 +174,7 @@ export interface ReceiptListItem {
   stornoedByReceiptNumber?: string;
   itemsCount: number;
   itemsPreview: string;
+  printedAt?: string;
 }
 
 /** Full receipt fetched lazily only when user opens a receipt */
@@ -223,11 +229,11 @@ export interface AuthSession {
 
 export interface PrinterConnectionState {
   status: 'disconnected' | 'connecting' | 'connected' | 'virtual' | 'error';
+  mode: WifiPrinterMode;
+  host: string;
+  port: number;
   deviceName: string | null;
-  deviceId: string | null;
-  characteristicUuid: string | null;
   lastError: string | null;
-  supported: boolean;
 }
 
 export interface EetConnectionTestResult {

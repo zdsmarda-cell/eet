@@ -557,6 +557,21 @@ class ApiClient {
     return this.request(`/api/receipts?${qs}`);
   }
 
+  async getRecentReceipts(params?: {
+    limit?: number;
+    offset?: number;
+    q?: string;
+  }): Promise<{ items: ReceiptListItem[]; total: number; hasMore: boolean }> {
+    const qs = new URLSearchParams({
+      limit: String(params?.limit ?? 25),
+      offset: String(params?.offset ?? 0),
+    });
+    if (params?.q && params.q.trim()) {
+      qs.set('q', params.q.trim());
+    }
+    return this.request(`/api/receipts/recent?${qs}`);
+  }
+
   async getReceiptDetail(id: string): Promise<ReceiptDetail> {
     const res = await this.request<{ receipt: ReceiptDetail }>(`/api/receipts/${id}`);
     return res.receipt;
@@ -583,6 +598,47 @@ class ApiClient {
 
   async markReceiptPrinted(id: string): Promise<void> {
     await this.request(`/api/receipts/${id}/printed`, { method: 'POST' });
+  }
+
+  async printReceiptWifiTcp(
+    receiptId: string,
+    override?: { host?: string; port?: number }
+  ): Promise<{ ok: boolean; printedAt: string; message: string }> {
+    return this.request('/api/printer/print', {
+      method: 'POST',
+      body: JSON.stringify({
+        receiptId,
+        host: override?.host,
+        port: override?.port,
+      }),
+    });
+  }
+
+  async printRawWifiTcp(
+    payloadBase64: string,
+    override?: { host?: string; port?: number }
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request('/api/printer/print-raw', {
+      method: 'POST',
+      body: JSON.stringify({
+        payloadBase64,
+        host: override?.host,
+        port: override?.port,
+      }),
+    });
+  }
+
+  async testWifiPrinterTcp(override?: {
+    host?: string;
+    port?: number;
+  }): Promise<{ ok: boolean; message: string }> {
+    return this.request('/api/printer/test', {
+      method: 'POST',
+      body: JSON.stringify({
+        host: override?.host,
+        port: override?.port,
+      }),
+    });
   }
 
   async downloadAccountingExcel(fromMonth: string, toMonth: string): Promise<void> {

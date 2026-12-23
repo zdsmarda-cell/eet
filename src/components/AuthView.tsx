@@ -76,7 +76,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
             TrhKasa
           </div>
           <p className="mt-1 text-sm text-slate-600">
-            Mobilní stánková pokladna · Bluetooth tisk · EET · Účetní exporty
+            Mobilní stánková pokladna · WiFi tisk · EET · Účetní exporty
           </p>
         </div>
 

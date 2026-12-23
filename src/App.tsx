@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
-  Bluetooth,
   LogOut,
   Package,
   Settings,
   Store,
+  Wifi,
 } from 'lucide-react';
 import type {
   AdminUserItem,
@@ -15,13 +15,17 @@ import type {
   CartItem,
   CustomerProfile,
   PaymentMethod,
-  PrinterConnectionState,
   ReceiptDetail,
   RegisterItem,
+  WifiPrinterMode,
 } from './types';
 import { apiClient } from './lib/apiClient';
 import { localizeErrorMessage } from './lib/validation';
-import { bluetoothPrinter, buildReceiptEscPos } from './lib/bluetoothPrinter';
+import {
+  deriveWifiPrinterState,
+  printDailyReportOnWifi,
+  printReceiptOnWifi,
+} from './lib/wifiPrinter';
 import { AuthView } from './components/AuthView';
 import { PosView } from './components/PosView';
 import { AdminView } from './components/AdminView';
@@ -43,10 +47,13 @@ export default function App() {
 
   const [selectedReceipt, setSelectedReceipt] = useState<ReceiptDetail | null>(null);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
-  const [printerState, setPrinterState] = useState<PrinterConnectionState>(() =>
-    bluetoothPrinter.getState()
-  );
+  const [printerLastError, setPrinterLastError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const printerState = useMemo(
+    () => deriveWifiPrinterState(customer, printerLastError),
+    [customer, printerLastError]
+  );
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -57,10 +64,6 @@ export default function App() {
     const id = window.setTimeout(() => setToast(null), 3800);
     return () => window.clearTimeout(id);
   }, [toast]);
-
-  useEffect(() => {
-    return bluetoothPrinter.subscribe(setPrinterState);
-  }, []);
 
   useEffect(() => {
     apiClient.configureCallbacks({
@@ -92,6 +95,7 @@ export default function App() {
       setImpersonatingAdmin(null);
       setCustomer(session.customer);
       setTokenExpiresAt(session.expiresAt);
+      setPrinterLastError(null);
       setActiveTab('pos');
       setCatalogRevision((r) => r + 1);
       setDataRevision((r) => r + 1);
@@ -116,6 +120,7 @@ export default function App() {
         setImpersonatingAdmin(adminSnapshot);
         setCustomer(targetSession.customer);
         setTokenExpiresAt(targetSession.expiresAt);
+        setPrinterLastError(null);
         setActiveTab('admin');
         setSelectedReceipt(null);
         setCatalogRevision((r) => r + 1);
@@ -141,6 +146,7 @@ export default function App() {
       setImpersonatingAdmin(null);
       setSelectedReceipt(null);
       setRegisters([]);
+      setPrinterLastError(null);
       showToast('Návrat do administrátorského přehledu uživatelů.');
     } catch (err) {
       showToast(localizeErrorMessage(err, 'Nepodařilo se vrátit do administrátorského přehledu.'));
@@ -155,6 +161,7 @@ export default function App() {
       setRegisters([]);
       setTokenExpiresAt(null);
       setSelectedReceipt(null);
+      setPrinterLastError(null);
       showToast(typeof reason === 'string' && reason ? reason : 'Odhlášeno.');
     },
     [showToast]
@@ -206,12 +213,24 @@ export default function App() {
       try {
         const updated = await apiClient.updateSettings(partial);
         setCustomer(updated);
+        setPrinterLastError(null);
         showToast('Nastavení bylo uloženo na server.');
       } catch (err) {
         showToast(localizeErrorMessage(err, 'Chyba při ukládání nastavení.'));
       }
     },
     [showToast]
+  );
+
+  const handleSavePrinterSettings = useCallback(
+    async (patch: {
+      wifiPrinterMode: WifiPrinterMode;
+      wifiPrinterHost: string;
+      wifiPrinterPort: number;
+    }) => {
+      await handleSaveSettings(patch);
+    },
+    [handleSaveSettings]
   );
 
   const handleSelectRegister = useCallback(
@@ -221,21 +240,37 @@ export default function App() {
     [handleSaveSettings]
   );
 
-  const handlePrintBluetooth = useCallback(
+  const handlePrintWifi = useCallback(
     async (receipt: ReceiptDetail) => {
       if (!customer) return;
-      const bytes = buildReceiptEscPos(receipt, customer);
-      const res = await bluetoothPrinter.printRawBytes(bytes);
-      showToast(res.message);
+      const res = await printReceiptOnWifi(receipt, customer);
       if (res.ok) {
-        try {
-          await apiClient.markReceiptPrinted(receipt.id);
-        } catch {
-          // non-fatal
-        }
+        setPrinterLastError(null);
+        setSelectedReceipt((curr) =>
+          curr && curr.id === receipt.id
+            ? { ...curr, printedAt: res.printedAt ?? new Date().toISOString() }
+            : curr
+        );
+        setDataRevision((r) => r + 1);
+      } else {
+        setPrinterLastError(res.message);
       }
+      showToast(res.message);
     },
     [customer, showToast]
+  );
+
+  const handleReprintReceiptById = useCallback(
+    async (receiptId: string) => {
+      if (!customer) return;
+      try {
+        const detail = await apiClient.getReceiptDetail(receiptId);
+        await handlePrintWifi(detail);
+      } catch (err) {
+        showToast(localizeErrorMessage(err, 'Nepodařilo se načíst účtenku pro tisk.'));
+      }
+    },
+    [customer, handlePrintWifi, showToast]
   );
 
   const handleSaleCompleted = useCallback(
@@ -245,39 +280,41 @@ export default function App() {
       cashReceived?: number;
       eetRequested: boolean;
       registerId?: string | null;
+      printReceipt: boolean;
     }): Promise<boolean> => {
       if (!customer) return false;
       try {
-        const receipt = await apiClient.createReceipt(params);
+        const { printReceipt, ...receiptPayload } = params;
+        const receipt = await apiClient.createReceipt(receiptPayload);
         setSelectedReceipt(receipt);
         setDataRevision((r) => r + 1);
 
-        const isPrinterReady =
-          printerState.status === 'connected' || printerState.status === 'virtual';
-
-        if (isPrinterReady && customer.autoPrintOnSale) {
-          const bytes = buildReceiptEscPos(receipt, customer);
-          const printRes = await bluetoothPrinter.printRawBytes(bytes);
+        if (printReceipt) {
+          const printRes = await printReceiptOnWifi(receipt, customer);
           if (printRes.ok) {
-            try {
-              await apiClient.markReceiptPrinted(receipt.id);
-            } catch {
-              // non-fatal
-            }
+            setPrinterLastError(null);
+            setSelectedReceipt((curr) =>
+              curr && curr.id === receipt.id
+                ? { ...curr, printedAt: printRes.printedAt ?? new Date().toISOString() }
+                : curr
+            );
+            setDataRevision((r) => r + 1);
+          } else {
+            setPrinterLastError(printRes.message);
           }
           showToast(
             receipt.eet.status === 'sent_immediate'
-              ? `Doklad ${receipt.receiptNumber} · EET odesláno ihned · ${printRes.message}`
+              ? `Doklad ${receipt.receiptNumber} · EET odesláno · ${printRes.message}`
               : receipt.eet.status === 'pending_offline'
                 ? `Doklad ${receipt.receiptNumber} · Offline EET fronta · ${printRes.message}`
                 : `Doklad ${receipt.receiptNumber} uložen · ${printRes.message}`
           );
         } else if (receipt.eet.status === 'sent_immediate') {
-          showToast(`Doklad ${receipt.receiptNumber} uložen a okamžitě odeslán do EET.`);
+          showToast(`Doklad ${receipt.receiptNumber} uložen a odeslán do EET (bez tisku).`);
         } else if (receipt.eet.status === 'pending_offline') {
           showToast(`Doklad ${receipt.receiptNumber} uložen offline — čeká na doposlání EET.`);
         } else {
-          showToast(`Doklad ${receipt.receiptNumber} uložen bez EET.`);
+          showToast(`Doklad ${receipt.receiptNumber} uložen bez tisku.`);
         }
 
         return true;
@@ -286,7 +323,7 @@ export default function App() {
         return false;
       }
     },
-    [customer, printerState.status, showToast]
+    [customer, showToast]
   );
 
   const handleOpenReceiptById = useCallback(
@@ -334,11 +371,25 @@ export default function App() {
   );
 
   const handlePrintDailySummary = useCallback(
-    async (bytes: Uint8Array) => {
-      const res = await bluetoothPrinter.printRawBytes(bytes);
+    async (params: {
+      dateLabel: string;
+      count: number;
+      stornoCount: number;
+      totalNet: number;
+      cashTotal: number;
+      qrTotal: number;
+      cardTotal: number;
+      eetImmediate: number;
+      eetDelayed: number;
+      pendingEet: number;
+    }) => {
+      if (!customer) return;
+      const res = await printDailyReportOnWifi({ customer, ...params });
+      if (!res.ok) setPrinterLastError(res.message);
+      else setPrinterLastError(null);
       showToast(res.message);
     },
-    [showToast]
+    [customer, showToast]
   );
 
   // 1. Login screen until authenticated
@@ -479,7 +530,7 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: 1 primary action (Bluetooth printer) */}
+          {/* Zone 3: 1 primary action (WiFi printer) */}
           <div className="flex items-center shrink-0">
             <button
               type="button"
@@ -490,13 +541,15 @@ export default function App() {
                   : 'bg-slate-900 text-white hover:bg-slate-800'
               }`}
             >
-              <Bluetooth className="h-3.5 w-3.5 shrink-0" />
+              <Wifi className="h-3.5 w-3.5 shrink-0" />
               <span>
-                {printerState.status === 'connected'
-                  ? 'BT připojeno'
+                {printerState.mode === 'tcp' && printerState.host
+                  ? `WiFi ${printerState.host}`
                   : printerState.status === 'virtual'
-                    ? 'Virtuální BT'
-                    : 'BT tiskárna'}
+                    ? 'Virtuální WiFi'
+                    : isPrinterReady
+                      ? 'WiFi tiskárna'
+                      : 'Nastavit WiFi'}
               </span>
             </button>
           </div>
@@ -510,8 +563,12 @@ export default function App() {
             registers={registers}
             printerState={printerState}
             catalogRevision={catalogRevision}
+            dataRevision={dataRevision}
             onSelectRegister={handleSelectRegister}
             onSaleCompleted={handleSaleCompleted}
+            onOpenReceipt={handleOpenReceiptById}
+            onReprintReceipt={handleReprintReceiptById}
+            onOpenPrinterModal={() => setPrinterModalOpen(true)}
             onToast={showToast}
           />
         )}
@@ -523,6 +580,7 @@ export default function App() {
             printerState={printerState}
             dataRevision={dataRevision}
             onOpenReceipt={handleOpenReceiptById}
+            onReprintReceipt={handleReprintReceiptById}
             onPrintDailySummary={handlePrintDailySummary}
             onOpenPrinterModal={() => setPrinterModalOpen(true)}
             onSaveCustomer={handleSaveSettings}
@@ -587,7 +645,7 @@ export default function App() {
           customer={customer}
           printerState={printerState}
           onClose={() => setSelectedReceipt(null)}
-          onPrintBluetooth={handlePrintBluetooth}
+          onPrintWifi={handlePrintWifi}
           onResendEet={handleResendEet}
           onStorno={handleStorno}
           onOpenPrinterModal={() => setPrinterModalOpen(true)}
@@ -598,6 +656,7 @@ export default function App() {
         <PrinterModal
           printerState={printerState}
           customer={customer}
+          onSavePrinterSettings={handleSavePrinterSettings}
           onClose={() => setPrinterModalOpen(false)}
           onToast={showToast}
         />

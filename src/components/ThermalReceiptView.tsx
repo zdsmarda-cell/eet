@@ -1,13 +1,16 @@
 import { useState } from 'react';
 import {
-  Bluetooth,
   Check,
   Clock,
   Code2,
   FileCode2,
+  Maximize2,
   Printer,
+  QrCode,
   RefreshCw,
   RotateCcw,
+  Settings,
+  Wifi,
   X,
 } from 'lucide-react';
 import type { CustomerProfile, PrinterConnectionState, ReceiptDetail } from '../types';
@@ -18,7 +21,7 @@ import {
   formatDateTimeCs,
   paymentMethodLabel,
 } from '../lib/format';
-import { buildReceiptEscPos } from '../lib/bluetoothPrinter';
+import { buildReceiptEscPos } from '../lib/wifiPrinter';
 import { QrCanvas } from './QrCanvas';
 
 interface ThermalReceiptViewProps {
@@ -26,7 +29,7 @@ interface ThermalReceiptViewProps {
   customer: CustomerProfile;
   printerState: PrinterConnectionState;
   onClose: () => void;
-  onPrintBluetooth: (receipt: ReceiptDetail) => Promise<void>;
+  onPrintWifi: (receipt: ReceiptDetail) => Promise<void>;
   onResendEet: (receipt: ReceiptDetail) => Promise<void>;
   onStorno: (receipt: ReceiptDetail) => Promise<void>;
   onOpenPrinterModal: () => void;
@@ -37,7 +40,7 @@ export function ThermalReceiptView({
   customer,
   printerState,
   onClose,
-  onPrintBluetooth,
+  onPrintWifi,
   onResendEet,
   onStorno,
   onOpenPrinterModal,
@@ -48,17 +51,34 @@ export function ThermalReceiptView({
   const [confirmStorno, setConfirmStorno] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<'none' | 'eet' | 'escpos'>('none');
 
+  const hasSpayd = Boolean(receipt.spaydPayload);
+  const hasEetQr = Boolean(receipt.qrPayload);
+
+  // Default to SPAYD QR first whenever available (especially for QR payments), else EET verification QR
+  const defaultQrKind: 'spayd' | 'eet' =
+    hasSpayd &&
+    (receipt.paymentMethod === 'qr' ||
+      customer.receiptQrMode === 'spayd' ||
+      customer.receiptQrMode === 'both')
+      ? 'spayd'
+      : hasEetQr
+        ? 'eet'
+        : 'spayd';
+
+  const [activeQrTab, setActiveQrTab] = useState<'spayd' | 'eet'>(defaultQrKind);
+  const [zoomedQr, setZoomedQr] = useState<{ title: string; payload: string } | null>(null);
+
   const isPrinterReady =
     printerState.status === 'connected' || printerState.status === 'virtual';
 
-  const handleBtPrint = async () => {
+  const handleWifiPrint = async () => {
     if (!isPrinterReady) {
       onOpenPrinterModal();
       return;
     }
     setPrinting(true);
     try {
-      await onPrintBluetooth(receipt);
+      await onPrintWifi(receipt);
     } finally {
       setPrinting(false);
     }
@@ -90,11 +110,15 @@ export function ThermalReceiptView({
         .join(' ') + (escPosBytes.length > 128 ? ` … (+${escPosBytes.length - 128} B)` : '')
     : '';
 
-  const showSpaydQr =
-    (customer.receiptQrMode === 'spayd' || customer.receiptQrMode === 'both') &&
-    Boolean(receipt.spaydPayload);
-  const showEetQr =
-    customer.receiptQrMode === 'eet' || customer.receiptQrMode === 'both' || !showSpaydQr;
+  const effectiveQrTab: 'spayd' | 'eet' =
+    activeQrTab === 'spayd' && !hasSpayd ? 'eet' : activeQrTab;
+
+  const primaryQrPayload =
+    effectiveQrTab === 'spayd' && receipt.spaydPayload ? receipt.spaydPayload : receipt.qrPayload;
+  const primaryQrTitle =
+    effectiveQrTab === 'spayd' && receipt.spaydPayload
+      ? 'QR Platba (SPAYD)'
+      : 'Ověřovací QR kód dokladu';
 
   const canStorno = !receipt.isStorno && !receipt.stornoedByReceiptNumber;
 
@@ -108,12 +132,20 @@ export function ThermalReceiptView({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-[#f4f5f7] shadow-2xl sm:rounded-2xl">
+      <div className="flex max-h-[94vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-[#f4f5f7] shadow-2xl sm:rounded-2xl">
         <div className="flex items-center justify-between border-b border-slate-200 bg-white px-5 py-3.5">
           <div>
-            <h2 className="font-display text-base font-bold text-slate-900">
-              Doklad {receipt.receiptNumber}
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="font-display text-base font-bold text-slate-900">
+                Doklad {receipt.receiptNumber}
+              </h2>
+              {receipt.printedAt && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
+                  <Printer className="h-3 w-3" />
+                  Vytištěno
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-500">
               {formatDateTimeCs(receipt.createdAt)} · {eetDeliveryStatusLabel(receipt.eet.status)}
             </p>
@@ -128,7 +160,64 @@ export function ThermalReceiptView({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+          {/* QR CODE DISPLAYED FIRST — tappable to enlarge on screen even without paper print */}
+          {primaryQrPayload && (
+            <div className="mx-auto mb-4 max-w-[380px] rounded-2xl border border-teal-200 bg-white p-4 text-center shadow-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-900">
+                  <QrCode className="h-4 w-4 text-teal-700" />
+                  <span>{primaryQrTitle}</span>
+                </span>
+                {hasSpayd && hasEetQr && (
+                  <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setActiveQrTab('spayd')}
+                      className={`rounded-md px-2 py-1 transition-colors ${
+                        effectiveQrTab === 'spayd'
+                          ? 'bg-teal-700 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      QR Platba
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveQrTab('eet')}
+                      className={`rounded-md px-2 py-1 transition-colors ${
+                        effectiveQrTab === 'eet'
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Ověření EET
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setZoomedQr({ title: primaryQrTitle, payload: primaryQrPayload })
+                }
+                className="group mt-3 flex w-full flex-col items-center rounded-xl border border-slate-100 bg-slate-50/70 p-3 transition-colors hover:border-teal-400 hover:bg-white"
+              >
+                <QrCanvas value={primaryQrPayload} size={172} label={primaryQrTitle} />
+                <div className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-teal-800">
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  <span>Klepněte na QR kód pro zvětšení na celý displej</span>
+                </div>
+                {receipt.totalAmount !== null && (
+                  <div className="mt-1 font-mono text-base font-extrabold text-slate-950 tabular-nums">
+                    {formatCzkFixed(receipt.totalAmount)}
+                  </div>
+                )}
+              </button>
+            </div>
+          )}
+
           {/* Simulated 58mm / 80mm thermal paper */}
           <div
             id="thermal-receipt-print-area"
@@ -300,28 +389,8 @@ export function ThermalReceiptView({
               </>
             )}
 
-            <div className="my-3 border-t border-dashed border-slate-400" />
-            <div className="space-y-4 py-1 text-center">
-              {showEetQr && (
-                <div>
-                  <div className="mb-1.5 text-[10px] font-semibold text-slate-600">
-                    Ověřovací QR kód dokladu
-                  </div>
-                  <QrCanvas value={receipt.qrPayload} size={130} label="Ověřovací QR kód" />
-                </div>
-              )}
-              {showSpaydQr && receipt.spaydPayload && (
-                <div>
-                  <div className="mb-1.5 text-[10px] font-semibold text-slate-600">
-                    QR Platba (SPAYD)
-                  </div>
-                  <QrCanvas value={receipt.spaydPayload} size={130} label="QR Platba SPAYD" />
-                </div>
-              )}
-            </div>
-
             {customer.receiptFooter && (
-              <div className="mt-3 text-center text-[11px] text-slate-700">
+              <div className="mt-4 border-t border-dashed border-slate-400 pt-3 text-center text-[11px] text-slate-700">
                 {customer.receiptFooter}
               </div>
             )}
@@ -421,25 +490,26 @@ export function ThermalReceiptView({
             <button
               type="button"
               disabled={printing}
-              onClick={handleBtPrint}
+              onClick={handleWifiPrint}
               className="flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap"
             >
-              <Bluetooth className="h-4 w-4 shrink-0" />
+              <Wifi className="h-4 w-4 shrink-0" />
               <span>
                 {printing
-                  ? 'Tisknu…'
+                  ? 'Odesílám na WiFi tiskárnu…'
                   : isPrinterReady
-                    ? 'Tisknout na BT tiskárně'
-                    : 'Připojit BT tiskárnu'}
+                    ? 'Vytisknout na WiFi tiskárně'
+                    : 'Nastavit WiFi tiskárnu'}
               </span>
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={onOpenPrinterModal}
+              title="Nastavení WiFi tiskárny"
               className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
-              <Printer className="h-4 w-4 shrink-0" />
-              <span>Tisk OS</span>
+              <Settings className="h-4 w-4 shrink-0" />
+              <span>WiFi</span>
             </button>
           </div>
 
@@ -496,6 +566,54 @@ export function ThermalReceiptView({
           </div>
         </div>
       </div>
+
+      {/* Fullscreen QR Zoom Modal */}
+      {zoomedQr && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Zvětšený QR kód"
+          onClick={() => setZoomedQr(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl bg-white p-6 text-center shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold tracking-wide text-teal-800 uppercase">
+                {zoomedQr.title}
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoomedQr(null)}
+                aria-label="Zavřít zvětšený QR kód"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-3 flex justify-center">
+              <QrCanvas value={zoomedQr.payload} size={260} label={zoomedQr.title} />
+            </div>
+            {receipt.totalAmount !== null && (
+              <div className="mt-4 font-mono text-2xl font-extrabold text-slate-950 tabular-nums">
+                {formatCzkFixed(receipt.totalAmount)}
+              </div>
+            )}
+            <p className="mt-1 text-xs text-slate-500">
+              Doklad {receipt.receiptNumber} · {customer.stallName}
+            </p>
+            <button
+              type="button"
+              onClick={() => setZoomedQr(null)}
+              className="mt-5 min-h-[46px] w-full rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800"
+            >
+              Zavřít QR kód
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

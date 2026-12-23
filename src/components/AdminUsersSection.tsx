@@ -540,7 +540,7 @@ export function AdminUsersSection({
             Přehled uživatelů a zákazníků
           </h1>
           <p className="text-xs text-slate-500">
-            Přehled všech účtů se statistikami pokladen, EET dokladů a Bluetooth tisku. Kliknutím na
+            Přehled všech účtů se statistikami pokladen, EET dokladů a WiFi tisku. Kliknutím na
             „Přepnout do profilu“ vstoupíte přímo do pohledu daného zákazníka.
           </p>
         </div>
@@ -598,7 +598,7 @@ export function AdminUsersSection({
           </div>
         </div>
         <div>
-          <div className="text-[11px] font-medium text-slate-500">Vytištěno (BT tiskárna)</div>
+          <div className="text-[11px] font-medium text-slate-500">Vytištěno (WiFi tiskárna)</div>
           <div className="mt-0.5 font-mono text-xl font-bold text-slate-950 tabular-nums">
             {totals.printed}
           </div>
