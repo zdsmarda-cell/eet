@@ -6,6 +6,7 @@ import type {
   EetEnvironment,
   ProductItem,
   ReceiptDetail,
+  ReceiptFilters,
   ReceiptListItem,
   RegisterItem,
   UserRole,
@@ -148,7 +149,8 @@ export interface DataStore {
   listAvailableMonths(customerId: string): Promise<string[]>;
   listDaySummaries(
     customerId: string,
-    month: string
+    month: string,
+    filters?: Partial<ReceiptFilters>
   ): Promise<{ days: DaySummary[]; pendingEetTotal: number }>;
   listReceiptsByDate(params: {
     customerId: string;
@@ -156,18 +158,21 @@ export interface DataStore {
     limit: number;
     offset: number;
     eetFilter?: string;
+    filters?: Partial<ReceiptFilters>;
   }): Promise<{ items: ReceiptListItem[]; total: number; hasMore: boolean }>;
   listRecentReceipts(params: {
     customerId: string;
     limit: number;
     offset: number;
     search?: string;
+    filters?: Partial<ReceiptFilters>;
   }): Promise<{ items: ReceiptListItem[]; total: number; hasMore: boolean }>;
   listPendingEetReceipts(customerId: string): Promise<ReceiptDetail[]>;
   listReceiptsForMonthRange(
     customerId: string,
     fromMonth: string,
-    toMonth: string
+    toMonth: string,
+    filters?: Partial<ReceiptFilters>
   ): Promise<ReceiptDetail[]>;
 }
 
@@ -229,12 +234,13 @@ const localJsonStore: DataStore = {
   getReceiptDetail: async (customerId, receiptId) =>
     localRepo.getReceiptDetail(customerId, receiptId),
   listAvailableMonths: async (customerId) => localRepo.listAvailableMonths(customerId),
-  listDaySummaries: async (customerId, month) => localRepo.listDaySummaries(customerId, month),
+  listDaySummaries: async (customerId, month, filters) =>
+    localRepo.listDaySummaries(customerId, month, filters),
   listReceiptsByDate: async (params) => localRepo.listReceiptsByDate(params),
   listRecentReceipts: async (params) => localRepo.listRecentReceipts(params),
   listPendingEetReceipts: async (customerId) => localRepo.listPendingEetReceipts(customerId),
-  listReceiptsForMonthRange: async (customerId, fromMonth, toMonth) =>
-    localRepo.listReceiptsForMonthRange(customerId, fromMonth, toMonth),
+  listReceiptsForMonthRange: async (customerId, fromMonth, toMonth, filters) =>
+    localRepo.listReceiptsForMonthRange(customerId, fromMonth, toMonth, filters),
 };
 
 export async function createDataStore(config: RuntimeConfig): Promise<DataStore> {

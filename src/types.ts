@@ -256,4 +256,16 @@ export interface EetConnectionTestResult {
   warnings: string[];
 }
 
+export type PaymentMethodFilter = 'all' | 'cash' | 'qr';
+
+export type EetEnvironmentFilter = 'all' | 'playground' | 'production';
+
+export type PrintedFilter = 'all' | 'printed' | 'unprinted';
+
+export interface ReceiptFilters {
+  paymentMethod: PaymentMethodFilter;
+  eetEnvironment: EetEnvironmentFilter;
+  printed: PrintedFilter;
+}
+
 export type AppTab = 'pos' | 'admin' | 'catalog' | 'settings';

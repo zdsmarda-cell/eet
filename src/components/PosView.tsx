@@ -3,6 +3,7 @@ import {
   Banknote,
   Check,
   ChevronDown,
+  FileSpreadsheet,
   Loader2,
   Maximize2,
   Minus,
@@ -27,6 +28,7 @@ import type {
   PaymentMethod,
   PrinterConnectionState,
   ProductItem,
+  ReceiptFilters,
   ReceiptListItem,
   RegisterItem,
 } from '../types';
@@ -41,6 +43,7 @@ import {
 import { buildSpaydPayload, toCzechIban } from '../lib/spayd';
 import { fieldControlClass } from '../lib/validation';
 import { QrCanvas } from './QrCanvas';
+import { countActiveReceiptFilters, ReceiptFiltersPanel } from './ReceiptFiltersPanel';
 
 interface PosViewProps {
   customer: CustomerProfile;
@@ -48,6 +51,8 @@ interface PosViewProps {
   printerState: PrinterConnectionState;
   catalogRevision: number;
   dataRevision: number;
+  receiptFilters: ReceiptFilters;
+  onReceiptFiltersChange: (next: ReceiptFilters) => void;
   onSelectRegister: (registerId: string) => Promise<void>;
   onSaleCompleted: (params: {
     items: CartItem[];
@@ -73,6 +78,8 @@ export function PosView({
   printerState,
   catalogRevision,
   dataRevision,
+  receiptFilters,
+  onReceiptFiltersChange,
   onSelectRegister,
   onSaleCompleted,
   onOpenReceipt,
@@ -99,6 +106,7 @@ export function PosView({
   const [loadingReceipts, setLoadingReceipts] = useState(false);
   const [receiptSearch, setReceiptSearch] = useState('');
   const [printingReceiptId, setPrintingReceiptId] = useState<string | null>(null);
+  const [exportingExcel, setExportingExcel] = useState(false);
 
   // Active register & effective bank account (register account has priority over fallback customer.iban)
   const activeRegister = useMemo(
@@ -223,15 +231,16 @@ export function PosView({
     loadCategoryProducts(selectedCategoryId, 0, false);
   }, [selectedCategoryId, catalogRevision, loadCategoryProducts]);
 
-  // Step 3: Load recent receipts list when user opens Seznam účtenek or after sales/reprints
+  // Step 3: Load recent receipts list when user opens Seznam účtenek or after sales/reprints/filters
   const loadRecentReceipts = useCallback(
-    async (offset: number, append: boolean, q: string) => {
+    async (offset: number, append: boolean, q: string, filters: ReceiptFilters) => {
       setLoadingReceipts(true);
       try {
         const page = await apiClient.getRecentReceipts({
           limit: RECEIPTS_PAGE_SIZE,
           offset,
           q,
+          filters,
         });
         setRecentReceipts((prev) => (append ? [...prev, ...page.items] : page.items));
         setRecentTotal(page.total);
@@ -248,10 +257,27 @@ export function PosView({
   useEffect(() => {
     if (subTab !== 'receipts') return;
     const timer = window.setTimeout(() => {
-      void loadRecentReceipts(0, false, receiptSearch);
+      void loadRecentReceipts(0, false, receiptSearch, receiptFilters);
     }, receiptSearch ? 220 : 0);
     return () => window.clearTimeout(timer);
-  }, [subTab, receiptSearch, dataRevision, loadRecentReceipts]);
+  }, [subTab, receiptSearch, receiptFilters, dataRevision, loadRecentReceipts]);
+
+  const handleQuickExportExcel = async () => {
+    if (exportingExcel) return;
+    setExportingExcel(true);
+    try {
+      const months = await apiClient.getAvailableMonths();
+      const currentMonth = new Date().toISOString().slice(0, 7);
+      const fromMonth = months.length > 0 ? months[months.length - 1] : currentMonth;
+      const toMonth = months.length > 0 ? months[0] : currentMonth;
+      await apiClient.downloadAccountingExcel(fromMonth, toMonth, receiptFilters);
+      onToast('Účetní Excel (.xlsx) podle aktuálních filtrů byl vygenerován a stažen.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Chyba při stahování Excelu.');
+    } finally {
+      setExportingExcel(false);
+    }
+  };
 
   const handleQuickReprint = async (receiptId: string) => {
     if (printingReceiptId) return;
@@ -835,11 +861,24 @@ export function PosView({
               </div>
               <button
                 type="button"
-                onClick={() => void loadRecentReceipts(0, false, receiptSearch)}
+                onClick={() => void loadRecentReceipts(0, false, receiptSearch, receiptFilters)}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loadingReceipts ? 'animate-spin' : ''}`} />
                 <span>Obnovit</span>
+              </button>
+              <button
+                type="button"
+                disabled={exportingExcel}
+                onClick={() => void handleQuickExportExcel()}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+              >
+                {exportingExcel ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                )}
+                <span>{exportingExcel ? 'Generuji…' : 'Export Excel'}</span>
               </button>
               <button
                 type="button"
@@ -852,6 +891,13 @@ export function PosView({
             </div>
           </div>
 
+          <ReceiptFiltersPanel
+            filters={receiptFilters}
+            onChange={onReceiptFiltersChange}
+            defaultOpen={true}
+            hint="Vybrané filtry se okamžitě projeví v seznamu účtenek i v účetním exportu do Excelu (.xlsx)."
+          />
+
           {loadingReceipts && recentReceipts.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-500">
               <Loader2 className="h-4 w-4 animate-spin text-teal-700" />
@@ -861,8 +907,8 @@ export function PosView({
             <div className="px-5 py-12 text-center">
               <ReceiptText className="mx-auto h-8 w-8 text-slate-300" />
               <p className="mt-2 text-sm font-medium text-slate-700">
-                {receiptSearch
-                  ? 'Žádná účtenka neodpovídá zadanému hledání.'
+                {receiptSearch || countActiveReceiptFilters(receiptFilters) > 0
+                  ? 'Žádná účtenka neodpovídá zvoleným filtrům nebo hledání.'
                   : 'Zatím nebyla vystavena žádná účtenka.'}
               </p>
             </div>
@@ -912,11 +958,22 @@ export function PosView({
                           >
                             {eetDeliveryStatusLabel(r.eetStatus)}
                           </span>
-                          {r.printedAt && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              r.eetEnvironment === 'production'
+                                ? 'bg-teal-50 text-teal-800'
+                                : 'bg-amber-50 text-amber-800'
+                            }`}
+                          >
+                            {r.eetEnvironment === 'production' ? 'Ostré EET' : 'Testovací EET'}
+                          </span>
+                          {r.printedAt ? (
                             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-800">
                               <Check className="h-3 w-3" />
                               Vytištěno
                             </span>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">Nevytištěno</span>
                           )}
                         </div>
                         <div className="mt-0.5 truncate text-xs text-slate-500">
@@ -970,7 +1027,12 @@ export function PosView({
                     type="button"
                     disabled={loadingReceipts}
                     onClick={() =>
-                      void loadRecentReceipts(recentReceipts.length, true, receiptSearch)
+                      void loadRecentReceipts(
+                        recentReceipts.length,
+                        true,
+                        receiptSearch,
+                        receiptFilters
+                      )
                     }
                     className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
                   >

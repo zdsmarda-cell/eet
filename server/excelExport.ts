@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import type { CustomerProfile, ReceiptDetail } from '../src/types.ts';
+import type { CustomerProfile, ReceiptDetail, ReceiptFilters } from '../src/types.ts';
 
 function formatCsDateTime(iso?: string): string {
   if (!iso) return '';
@@ -43,13 +43,32 @@ function formatAddress(c: CustomerProfile): string {
   return [streetPart, cityPart].filter(Boolean).join(', ');
 }
 
+function paymentFilterLabelCs(f?: ReceiptFilters['paymentMethod']): string {
+  if (f === 'cash') return 'Pouze hotově';
+  if (f === 'qr') return 'Pouze QR platba';
+  return 'Všechny (Hotově i QR)';
+}
+
+function eetEnvFilterLabelCs(f?: ReceiptFilters['eetEnvironment']): string {
+  if (f === 'playground') return 'Pouze testovací EET (Playground)';
+  if (f === 'production') return 'Pouze ostré EET';
+  return 'Všechna prostředí (Testovací i Ostré)';
+}
+
+function printedFilterLabelCs(f?: ReceiptFilters['printed']): string {
+  if (f === 'printed') return 'Pouze vytištěné účtenky';
+  if (f === 'unprinted') return 'Pouze nevytištěné účtenky';
+  return 'Všechny (Vytištěné i nevytištěné)';
+}
+
 export async function generateAccountingExcelBuffer(params: {
   customer: CustomerProfile;
   receipts: ReceiptDetail[];
   fromMonth: string;
   toMonth: string;
+  filters?: Partial<ReceiptFilters>;
 }): Promise<Buffer> {
-  const { customer, receipts, fromMonth, toMonth } = params;
+  const { customer, receipts, fromMonth, toMonth, filters } = params;
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'TrhKasa Server';
   workbook.created = new Date();
@@ -62,6 +81,7 @@ export async function generateAccountingExcelBuffer(params: {
     { header: 'Datum a čas vystavení', key: 'createdAt', width: 21 },
     { header: 'Typ dokladu', key: 'docType', width: 16 },
     { header: 'Způsob platby', key: 'payment', width: 13 },
+    { header: 'Vytištěno', key: 'printed', width: 22 },
     { header: 'Celkem (Kč)', key: 'total', width: 14 },
     { header: 'Základ 21 %', key: 'base21', width: 13 },
     { header: 'DPH 21 %', key: 'vat21', width: 12 },
@@ -97,6 +117,8 @@ export async function generateAccountingExcelBuffer(params: {
   let countDelayed = 0;
   let countPending = 0;
   let countNoEet = 0;
+  let countPrinted = 0;
+  let countUnprinted = 0;
   let sumCash = 0;
   let sumQr = 0;
   let sumCard = 0;
@@ -125,6 +147,9 @@ export async function generateAccountingExcelBuffer(params: {
     else if (r.eet.status === 'pending_offline') countPending += 1;
     else countNoEet += 1;
 
+    if (r.printedAt) countPrinted += 1;
+    else countUnprinted += 1;
+
     sheetSales.addRow({
       receiptNumber: r.receiptNumber,
       variableSymbol: r.variableSymbol ?? '',
@@ -136,6 +161,7 @@ export async function generateAccountingExcelBuffer(params: {
           ? 'Sumární záznam'
           : 'Prodej',
       payment: paymentLabelCs(r.paymentMethod),
+      printed: r.printedAt ? `Ano (${formatCsDateTime(r.printedAt)})` : 'Ne',
       total: r.totalAmount === null ? '' : r.totalAmount,
       base21: r21 ? r21.base : 0,
       vat21: r21 ? r21.vat : 0,
@@ -175,6 +201,10 @@ export async function generateAccountingExcelBuffer(params: {
     'Aktivní EET prostředí:',
     customer.eetEnvironment === 'production' ? 'Ostré prostředí' : 'Testovací (Playground)',
   ]);
+  sheetSummary.addRow(['Filtr — Způsob platby:', paymentFilterLabelCs(filters?.paymentMethod)]);
+  sheetSummary.addRow(['Filtr — Prostředí EET:', eetEnvFilterLabelCs(filters?.eetEnvironment)]);
+  sheetSummary.addRow(['Filtr — Tisk účtenky:', printedFilterLabelCs(filters?.printed)]);
+  sheetSummary.addRow(['Počet vyexportovaných dokladů:', receipts.length]);
   sheetSummary.addRow([]);
 
   const vatHeader = sheetSummary.addRow(['Rozpis tržeb podle sazeb DPH', 'Základ (Kč)', 'DPH (Kč)']);
@@ -190,7 +220,9 @@ export async function generateAccountingExcelBuffer(params: {
   payHeader.font = { bold: true };
   sheetSummary.addRow(['Hotově', sumCash]);
   sheetSummary.addRow(['QR Platba', sumQr]);
-  sheetSummary.addRow(['Karta', sumCard]);
+  if (sumCard > 0) {
+    sheetSummary.addRow(['Karta (historické)', sumCard]);
+  }
 
   sheetSummary.addRow([]);
   const eetHeader = sheetSummary.addRow(['Statistika evidence EET', 'Počet dokladů']);
@@ -199,6 +231,12 @@ export async function generateAccountingExcelBuffer(params: {
   sheetSummary.addRow(['Vygenerováno offline → doposláno později', countDelayed]);
   sheetSummary.addRow(['Čeká v offline frontě', countPending]);
   sheetSummary.addRow(['Neeviduji do EET / Sumární', countNoEet]);
+
+  sheetSummary.addRow([]);
+  const printHeader = sheetSummary.addRow(['Statistika tisku účtenek', 'Počet dokladů']);
+  printHeader.font = { bold: true };
+  sheetSummary.addRow(['Vytištěné účtenky', countPrinted]);
+  sheetSummary.addRow(['Nevytištěné účtenky', countUnprinted]);
 
   sheetSummary.getColumn(2).numFmt = '#,##0.00';
   sheetSummary.getColumn(3).numFmt = '#,##0.00';

@@ -27,6 +27,7 @@ import type {
   EetConnectionTestResult,
   EetEnvironment,
   PrinterConnectionState,
+  ReceiptFilters,
   ReceiptListItem,
   RegisterItem,
 } from '../types';
@@ -57,12 +58,19 @@ import {
   type FieldErrors,
 } from '../lib/validation';
 import { CzechBankAccountFields } from './CzechBankAccountFields';
+import {
+  countActiveReceiptFilters,
+  describeActiveReceiptFilters,
+  ReceiptFiltersPanel,
+} from './ReceiptFiltersPanel';
 
 interface AdminViewProps {
   customer: CustomerProfile;
   registers: RegisterItem[];
   printerState: PrinterConnectionState;
   dataRevision: number;
+  receiptFilters: ReceiptFilters;
+  onReceiptFiltersChange: (next: ReceiptFilters) => void;
   onOpenReceipt: (receiptId: string) => Promise<void>;
   onReprintReceipt: (receiptId: string) => Promise<void>;
   onPrintDailySummary: (params: {
@@ -124,6 +132,8 @@ export function AdminView({
   registers,
   printerState,
   dataRevision,
+  receiptFilters,
+  onReceiptFiltersChange,
   onOpenReceipt,
   onReprintReceipt,
   onPrintDailySummary,
@@ -244,7 +254,7 @@ export function AdminView({
   const fetchDays = useCallback(async () => {
     setLoadingDays(true);
     try {
-      const res = await apiClient.getDaySummaries(selectedMonth);
+      const res = await apiClient.getDaySummaries(selectedMonth, receiptFilters);
       setDays(res.days);
       setPendingEetTotal(res.pendingEetTotal);
       setExpandedDate((prev) => {
@@ -256,7 +266,7 @@ export function AdminView({
     } finally {
       setLoadingDays(false);
     }
-  }, [selectedMonth, onToast]);
+  }, [selectedMonth, receiptFilters, onToast]);
 
   useEffect(() => {
     setDayReceipts({});
@@ -281,6 +291,7 @@ export function AdminView({
           limit: 15,
           offset,
           eetFilter,
+          filters: receiptFilters,
         });
         setDayReceipts((prev) => ({
           ...prev,
@@ -303,7 +314,7 @@ export function AdminView({
         }));
       }
     },
-    [onToast]
+    [receiptFilters, onToast]
   );
 
   useEffect(() => {
@@ -335,8 +346,12 @@ export function AdminView({
   const handleDownloadExcel = async () => {
     setDownloadingExcel(true);
     try {
-      await apiClient.downloadAccountingExcel(exportFromMonth, exportToMonth);
-      onToast('Účetní Excel (.xlsx) byl vygenerován a stažen.');
+      await apiClient.downloadAccountingExcel(exportFromMonth, exportToMonth, receiptFilters);
+      onToast(
+        countActiveReceiptFilters(receiptFilters) > 0
+          ? 'Účetní Excel (.xlsx) podle aktivních filtrů byl vygenerován a stažen.'
+          : 'Účetní Excel (.xlsx) byl vygenerován a stažen.'
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Chyba při stahování Excelu.');
     } finally {
@@ -616,98 +631,115 @@ export function AdminView({
       {/* ==================== SECTION 1: SALES, DAILY LAZY HISTORY & EXCEL ==================== */}
       {section === 'sales' && (
         <>
-          <section className="rounded-2xl border border-slate-200 bg-white p-5">
-            <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-              <div>
-                <h2 className="font-display text-base font-bold text-slate-950">
-                  Měsíční souhrn a účetní export
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Excel (.xlsx) obsahuje přehled tržeb, rozpis sazeb DPH a auditní časy EET.
-                </p>
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+            <div className="p-5">
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-950">
+                    Měsíční souhrn a účetní export
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Excel (.xlsx) obsahuje přehled tržeb, rozpis sazeb DPH, stav tisku a auditní časy EET.
+                  </p>
+                  {countActiveReceiptFilters(receiptFilters) > 0 && (
+                    <p className="mt-1 text-xs font-medium text-teal-800">
+                      Export i přehled jsou zúženy podle aktivních filtrů:{' '}
+                      {describeActiveReceiptFilters(receiptFilters).join(' · ')}.
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-end gap-2">
+                  <div>
+                    <label htmlFor="excel-from" className="block text-[11px] font-semibold text-slate-600">
+                      Od měsíce
+                    </label>
+                    <select
+                      id="excel-from"
+                      value={exportFromMonth}
+                      onChange={(e) => setExportFromMonth(e.target.value)}
+                      className="mt-1 min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-slate-900"
+                    >
+                      {months.map((m) => (
+                        <option key={m} value={m}>
+                          {formatMonthLabelCs(m)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="excel-to" className="block text-[11px] font-semibold text-slate-600">
+                      Do měsíce
+                    </label>
+                    <select
+                      id="excel-to"
+                      value={exportToMonth}
+                      onChange={(e) => setExportToMonth(e.target.value)}
+                      className="mt-1 min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-slate-900"
+                    >
+                      {months.map((m) => (
+                        <option key={m} value={m}>
+                          {formatMonthLabelCs(m)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={downloadingExcel}
+                    onClick={handleDownloadExcel}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-teal-700 px-4 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <FileSpreadsheet className="h-4 w-4 shrink-0" />
+                    <span>{downloadingExcel ? 'Generuji .xlsx…' : 'Stáhnout Excel (.xlsx)'}</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-end gap-2">
+              <div className="mt-5 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 sm:grid-cols-5">
                 <div>
-                  <label htmlFor="excel-from" className="block text-[11px] font-semibold text-slate-600">
-                    Od měsíce
-                  </label>
-                  <select
-                    id="excel-from"
-                    value={exportFromMonth}
-                    onChange={(e) => setExportFromMonth(e.target.value)}
-                    className="mt-1 min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-slate-900"
-                  >
-                    {months.map((m) => (
-                      <option key={m} value={m}>
-                        {formatMonthLabelCs(m)}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="text-xs text-slate-500">Celkem za měsíc</div>
+                  <div className="mt-0.5 font-mono text-lg font-bold text-slate-950 tabular-nums">
+                    {formatCzk(monthTotals.amount)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 tabular-nums">
+                    {monthTotals.receipts} dokladů
+                  </div>
                 </div>
                 <div>
-                  <label htmlFor="excel-to" className="block text-[11px] font-semibold text-slate-600">
-                    Do měsíce
-                  </label>
-                  <select
-                    id="excel-to"
-                    value={exportToMonth}
-                    onChange={(e) => setExportToMonth(e.target.value)}
-                    className="mt-1 min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-slate-900"
-                  >
-                    {months.map((m) => (
-                      <option key={m} value={m}>
-                        {formatMonthLabelCs(m)}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="text-xs text-slate-500">EET ihned online</div>
+                  <div className="mt-0.5 font-mono text-lg font-bold text-teal-700 tabular-nums">
+                    {monthTotals.immediate}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={downloadingExcel}
-                  onClick={handleDownloadExcel}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-teal-700 px-4 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap"
-                >
-                  <FileSpreadsheet className="h-4 w-4 shrink-0" />
-                  <span>{downloadingExcel ? 'Generuji .xlsx…' : 'Stáhnout Excel (.xlsx)'}</span>
-                </button>
+                <div>
+                  <div className="text-xs text-slate-500">Offline → doposláno</div>
+                  <div className="mt-0.5 font-mono text-lg font-bold text-slate-900 tabular-nums">
+                    {monthTotals.delayed}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-500">Čeká v offline frontě</div>
+                  <div className="mt-0.5 font-mono text-lg font-bold text-amber-700 tabular-nums">
+                    {monthTotals.pending}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-500">Bez EET / Sumární</div>
+                  <div className="mt-0.5 font-mono text-lg font-bold text-slate-600 tabular-nums">
+                    {monthTotals.noEet}
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div className="mt-5 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 sm:grid-cols-5">
-              <div>
-                <div className="text-xs text-slate-500">Celkem za měsíc</div>
-                <div className="mt-0.5 font-mono text-lg font-bold text-slate-950 tabular-nums">
-                  {formatCzk(monthTotals.amount)}
-                </div>
-                <div className="text-[11px] text-slate-500 tabular-nums">
-                  {monthTotals.receipts} dokladů
-                </div>
-              </div>
-              <div>
-                <div className="text-xs text-slate-500">EET ihned online</div>
-                <div className="mt-0.5 font-mono text-lg font-bold text-teal-700 tabular-nums">
-                  {monthTotals.immediate}
-                </div>
-              </div>
-              <div>
-                <div className="text-xs text-slate-500">Offline → doposláno</div>
-                <div className="mt-0.5 font-mono text-lg font-bold text-slate-900 tabular-nums">
-                  {monthTotals.delayed}
-                </div>
-              </div>
-              <div>
-                <div className="text-xs text-slate-500">Čeká v offline frontě</div>
-                <div className="mt-0.5 font-mono text-lg font-bold text-amber-700 tabular-nums">
-                  {monthTotals.pending}
-                </div>
-              </div>
-              <div>
-                <div className="text-xs text-slate-500">Bez EET / Sumární</div>
-                <div className="mt-0.5 font-mono text-lg font-bold text-slate-600 tabular-nums">
-                  {monthTotals.noEet}
-                </div>
-              </div>
+            <div className="border-t border-slate-200">
+              <ReceiptFiltersPanel
+                filters={receiptFilters}
+                onChange={onReceiptFiltersChange}
+                defaultOpen={countActiveReceiptFilters(receiptFilters) > 0}
+                hint="Stejné filtry se uplatní v měsíčním souhrnu, seznamu denních účtenek i ve staženém účetním Excelu (.xlsx)."
+              />
             </div>
           </section>
 
@@ -766,7 +798,9 @@ export function AdminView({
           ) : days.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">
               <p className="text-sm font-medium text-slate-700">
-                Za měsíc {formatMonthLabelCs(selectedMonth)} nejsou evidovány žádné tržby.
+                {countActiveReceiptFilters(receiptFilters) > 0
+                  ? `Za měsíc ${formatMonthLabelCs(selectedMonth)} neodpovídají zvoleným filtrům žádné tržby.`
+                  : `Za měsíc ${formatMonthLabelCs(selectedMonth)} nejsou evidovány žádné tržby.`}
               </p>
             </div>
           ) : (
@@ -946,11 +980,15 @@ export function AdminView({
                                         >
                                           {eetDeliveryStatusLabel(item.eetStatus)}
                                         </span>
-                                        {item.eetRequested && (
-                                          <span className="text-slate-400">
-                                            ({item.eetEnvironment === 'production' ? 'Ostré' : 'PG'})
-                                          </span>
-                                        )}
+                                        <span
+                                          className={
+                                            item.eetEnvironment === 'production'
+                                              ? 'font-medium text-teal-800'
+                                              : 'font-medium text-amber-700'
+                                          }
+                                        >
+                                          ({item.eetEnvironment === 'production' ? 'Ostré EET' : 'Testovací EET'})
+                                        </span>
                                         {item.eetStatus === 'sent_immediate' && item.eetSentAt && (
                                           <span className="text-slate-500">
                                             v {formatTimeOnlyCs(item.eetSentAt)}
@@ -968,10 +1006,12 @@ export function AdminView({
                                               Offline od {formatTimeOnlyCs(item.eetGeneratedOfflineAt)}
                                             </span>
                                           )}
-                                        {item.printedAt && (
+                                        {item.printedAt ? (
                                           <span className="font-medium text-teal-700">
                                             · Vytištěno
                                           </span>
+                                        ) : (
+                                          <span className="text-slate-400">· Nevytištěno</span>
                                         )}
                                       </div>
                                     </div>

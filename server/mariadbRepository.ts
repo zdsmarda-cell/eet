@@ -13,6 +13,7 @@ import type {
   PaymentMethod,
   ProductItem,
   ReceiptDetail,
+  ReceiptFilters,
   ReceiptListItem,
   RegisterItem,
   UserRole,
@@ -1468,15 +1469,45 @@ export class MariaDbRepository implements DataStore {
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }
 
+  private buildReceiptFilterSql(
+    filters?: Partial<ReceiptFilters>,
+    alias = ''
+  ): { sql: string; args: SqlParam[] } {
+    const prefix = alias ? `${alias}.` : '';
+    const clauses: string[] = [];
+    const args: SqlParam[] = [];
+
+    if (filters?.paymentMethod === 'cash' || filters?.paymentMethod === 'qr') {
+      clauses.push(`${prefix}payment_method = ?`);
+      args.push(filters.paymentMethod);
+    }
+    if (filters?.eetEnvironment === 'playground' || filters?.eetEnvironment === 'production') {
+      clauses.push(`${prefix}eet_environment = ?`);
+      args.push(filters.eetEnvironment);
+    }
+    if (filters?.printed === 'printed') {
+      clauses.push(`${prefix}printed_at IS NOT NULL`);
+    } else if (filters?.printed === 'unprinted') {
+      clauses.push(`${prefix}printed_at IS NULL`);
+    }
+
+    return {
+      sql: clauses.length > 0 ? `AND ${clauses.join(' AND ')}` : '',
+      args,
+    };
+  }
+
   async listDaySummaries(
     customerId: string,
-    month: string
+    month: string,
+    filters?: Partial<ReceiptFilters>
   ): Promise<{ days: DaySummary[]; pendingEetTotal: number }> {
     const [pendingRows] = await this.pool.execute<RowDataPacket[]>(
       "SELECT COUNT(*) AS cnt FROM receipts WHERE customer_id = ? AND eet_status = 'pending_offline'",
       [customerId]
     );
     const pendingEetTotal = Number(pendingRows[0]?.cnt ?? 0);
+    const extra = this.buildReceiptFilterSql(filters);
 
     const [rows] = await this.pool.execute<RowDataPacket[]>(
       `SELECT
@@ -1493,10 +1524,10 @@ export class MariaDbRepository implements DataStore {
         SUM(CASE WHEN eet_status = 'not_registered' THEN 1 ELSE 0 END) AS non_eet_count,
         SUM(CASE WHEN is_summary_only = 1 THEN 1 ELSE 0 END) AS summary_only_count
       FROM receipts
-      WHERE customer_id = ? AND sale_month = ?
+      WHERE customer_id = ? AND sale_month = ? ${extra.sql}
       GROUP BY sale_date
       ORDER BY sale_date DESC`,
-      [customerId, month]
+      [customerId, month, ...extra.args]
     );
 
     const days: DaySummary[] = rows.map((r) => ({
@@ -1523,12 +1554,14 @@ export class MariaDbRepository implements DataStore {
     limit: number;
     offset: number;
     eetFilter?: string;
+    filters?: Partial<ReceiptFilters>;
   }): Promise<{ items: ReceiptListItem[]; total: number; hasMore: boolean }> {
     const hasFilter = Boolean(params.eetFilter && params.eetFilter !== 'all');
-    const filterSql = hasFilter ? 'AND r.eet_status = ?' : '';
+    const extra = this.buildReceiptFilterSql(params.filters, 'r');
+    const filterSql = `${hasFilter ? 'AND r.eet_status = ?' : ''} ${extra.sql}`;
     const baseArgs: SqlParam[] = hasFilter
-      ? [params.customerId, params.date, params.eetFilter!]
-      : [params.customerId, params.date];
+      ? [params.customerId, params.date, params.eetFilter!, ...extra.args]
+      : [params.customerId, params.date, ...extra.args];
 
     const [countRows] = await this.pool.execute<RowDataPacket[]>(
       `SELECT COUNT(*) AS cnt FROM receipts r WHERE r.customer_id = ? AND r.sale_date = ? ${filterSql}`,
@@ -1589,16 +1622,20 @@ export class MariaDbRepository implements DataStore {
     limit: number;
     offset: number;
     search?: string;
+    filters?: Partial<ReceiptFilters>;
   }): Promise<{ items: ReceiptListItem[]; total: number; hasMore: boolean }> {
     const q = (params.search ?? '').trim();
     const hasSearch = q.length > 0;
     const like = `%${q}%`;
-    const searchSql = hasSearch
-      ? `AND (r.receipt_number LIKE ? OR r.variable_symbol LIKE ? OR r.register_name LIKE ? OR EXISTS (SELECT 1 FROM receipt_items ri2 WHERE ri2.receipt_id = r.id AND ri2.name LIKE ?))`
-      : '';
+    const extra = this.buildReceiptFilterSql(params.filters, 'r');
+    const searchSql = `${
+      hasSearch
+        ? `AND (r.receipt_number LIKE ? OR r.variable_symbol LIKE ? OR r.register_name LIKE ? OR EXISTS (SELECT 1 FROM receipt_items ri2 WHERE ri2.receipt_id = r.id AND ri2.name LIKE ?))`
+        : ''
+    } ${extra.sql}`;
     const baseArgs: SqlParam[] = hasSearch
-      ? [params.customerId, like, like, like, like]
-      : [params.customerId];
+      ? [params.customerId, like, like, like, like, ...extra.args]
+      : [params.customerId, ...extra.args];
 
     const [countRows] = await this.pool.execute<RowDataPacket[]>(
       `SELECT COUNT(*) AS cnt FROM receipts r WHERE r.customer_id = ? ${searchSql}`,
@@ -1665,14 +1702,16 @@ export class MariaDbRepository implements DataStore {
   async listReceiptsForMonthRange(
     customerId: string,
     fromMonth: string,
-    toMonth: string
+    toMonth: string,
+    filters?: Partial<ReceiptFilters>
   ): Promise<ReceiptDetail[]> {
     const [start, end] = fromMonth <= toMonth ? [fromMonth, toMonth] : [toMonth, fromMonth];
+    const extra = this.buildReceiptFilterSql(filters);
     const [rows] = await this.pool.execute<RowDataPacket[]>(
       `SELECT * FROM receipts
-       WHERE customer_id = ? AND sale_month >= ? AND sale_month <= ?
+       WHERE customer_id = ? AND sale_month >= ? AND sale_month <= ? ${extra.sql}
        ORDER BY created_at ASC`,
-      [customerId, start, end]
+      [customerId, start, end, ...extra.args]
     );
     return this.hydrateReceiptRows(customerId, rows);
   }

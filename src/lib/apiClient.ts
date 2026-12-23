@@ -10,6 +10,7 @@ import type {
   PaymentMethod,
   ProductItem,
   ReceiptDetail,
+  ReceiptFilters,
   ReceiptListItem,
   RegisterItem,
   UserRole,
@@ -550,12 +551,33 @@ class ApiClient {
     return res.months;
   }
 
-  async getDaySummaries(month: string): Promise<{
+  private appendReceiptFilterParams(
+    qs: URLSearchParams,
+    filters?: Partial<ReceiptFilters>
+  ): void {
+    if (!filters) return;
+    if (filters.paymentMethod && filters.paymentMethod !== 'all') {
+      qs.set('paymentMethod', filters.paymentMethod);
+    }
+    if (filters.eetEnvironment && filters.eetEnvironment !== 'all') {
+      qs.set('eetEnvironment', filters.eetEnvironment);
+    }
+    if (filters.printed && filters.printed !== 'all') {
+      qs.set('printed', filters.printed);
+    }
+  }
+
+  async getDaySummaries(
+    month: string,
+    filters?: Partial<ReceiptFilters>
+  ): Promise<{
     month: string;
     days: DaySummary[];
     pendingEetTotal: number;
   }> {
-    return this.request(`/api/admin/days?month=${encodeURIComponent(month)}`);
+    const qs = new URLSearchParams({ month });
+    this.appendReceiptFilterParams(qs, filters);
+    return this.request(`/api/admin/days?${qs}`);
   }
 
   async getDayReceiptsPage(params: {
@@ -563,6 +585,7 @@ class ApiClient {
     limit?: number;
     offset?: number;
     eetFilter?: string;
+    filters?: Partial<ReceiptFilters>;
   }): Promise<{ date: string; items: ReceiptListItem[]; total: number; hasMore: boolean }> {
     const qs = new URLSearchParams({
       date: params.date,
@@ -570,6 +593,7 @@ class ApiClient {
       offset: String(params.offset ?? 0),
       eetFilter: params.eetFilter ?? 'all',
     });
+    this.appendReceiptFilterParams(qs, params.filters);
     return this.request(`/api/receipts?${qs}`);
   }
 
@@ -577,6 +601,7 @@ class ApiClient {
     limit?: number;
     offset?: number;
     q?: string;
+    filters?: Partial<ReceiptFilters>;
   }): Promise<{ items: ReceiptListItem[]; total: number; hasMore: boolean }> {
     const qs = new URLSearchParams({
       limit: String(params?.limit ?? 25),
@@ -585,6 +610,7 @@ class ApiClient {
     if (params?.q && params.q.trim()) {
       qs.set('q', params.q.trim());
     }
+    this.appendReceiptFilterParams(qs, params?.filters);
     return this.request(`/api/receipts/recent?${qs}`);
   }
 
@@ -657,9 +683,14 @@ class ApiClient {
     });
   }
 
-  async downloadAccountingExcel(fromMonth: string, toMonth: string): Promise<void> {
+  async downloadAccountingExcel(
+    fromMonth: string,
+    toMonth: string,
+    filters?: Partial<ReceiptFilters>
+  ): Promise<void> {
     await this.ensureFreshToken();
     const qs = new URLSearchParams({ fromMonth, toMonth });
+    this.appendReceiptFilterParams(qs, filters);
     const res = await safeFetch(apiUrl(`/api/admin/export-excel?${qs}`), {
       headers: this.accessToken ? { Authorization: `Bearer ${this.accessToken}` } : {},
     });
@@ -668,7 +699,18 @@ class ApiClient {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `trhkasa-ucetnictvi-${fromMonth}${toMonth !== fromMonth ? `_${toMonth}` : ''}.xlsx`;
+    const filterSuffixParts: string[] = [];
+    if (filters?.paymentMethod && filters.paymentMethod !== 'all') {
+      filterSuffixParts.push(filters.paymentMethod);
+    }
+    if (filters?.eetEnvironment && filters.eetEnvironment !== 'all') {
+      filterSuffixParts.push(filters.eetEnvironment === 'production' ? 'ostre' : 'test');
+    }
+    if (filters?.printed && filters.printed !== 'all') {
+      filterSuffixParts.push(filters.printed === 'printed' ? 'tisteno' : 'netisteno');
+    }
+    const filterSuffix = filterSuffixParts.length > 0 ? `-${filterSuffixParts.join('-')}` : '';
+    a.download = `trhkasa-ucetnictvi-${fromMonth}${toMonth !== fromMonth ? `_${toMonth}` : ''}${filterSuffix}.xlsx`;
     a.click();
     URL.revokeObjectURL(url);
   }

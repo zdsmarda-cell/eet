@@ -10,6 +10,7 @@ import type {
   EetEnvironment,
   ProductItem,
   ReceiptDetail,
+  ReceiptFilters,
   ReceiptListItem,
   RegisterItem,
   UserRole,
@@ -890,7 +891,39 @@ class ServerRepository {
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }
 
-  listDaySummaries(customerId: string, month: string): { days: DaySummary[]; pendingEetTotal: number } {
+  private matchesReceiptFilters(
+    r: StoredReceipt,
+    filters?: Partial<ReceiptFilters>
+  ): boolean {
+    if (!filters) return true;
+    if (
+      filters.paymentMethod &&
+      filters.paymentMethod !== 'all' &&
+      r.paymentMethod !== filters.paymentMethod
+    ) {
+      return false;
+    }
+    if (
+      filters.eetEnvironment &&
+      filters.eetEnvironment !== 'all' &&
+      r.eet.environment !== filters.eetEnvironment
+    ) {
+      return false;
+    }
+    if (filters.printed === 'printed' && !r.printedAt) {
+      return false;
+    }
+    if (filters.printed === 'unprinted' && Boolean(r.printedAt)) {
+      return false;
+    }
+    return true;
+  }
+
+  listDaySummaries(
+    customerId: string,
+    month: string,
+    filters?: Partial<ReceiptFilters>
+  ): { days: DaySummary[]; pendingEetTotal: number } {
     const dayMap = new Map<string, DaySummary>();
     let pendingEetTotal = 0;
 
@@ -898,6 +931,7 @@ class ServerRepository {
       if (r.customerId !== customerId) continue;
       if (r.eet.status === 'pending_offline') pendingEetTotal += 1;
       if (r.saleMonth !== month) continue;
+      if (!this.matchesReceiptFilters(r, filters)) continue;
 
       let summary = dayMap.get(r.saleDate);
       if (!summary) {
@@ -945,6 +979,7 @@ class ServerRepository {
     limit: number;
     offset: number;
     eetFilter?: string;
+    filters?: Partial<ReceiptFilters>;
   }): { items: ReceiptListItem[]; total: number; hasMore: boolean } {
     const matching = this.state.receipts
       .filter((r) => {
@@ -952,6 +987,7 @@ class ServerRepository {
         if (params.eetFilter && params.eetFilter !== 'all' && r.eet.status !== params.eetFilter) {
           return false;
         }
+        if (!this.matchesReceiptFilters(r, params.filters)) return false;
         return true;
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -994,11 +1030,13 @@ class ServerRepository {
     limit: number;
     offset: number;
     search?: string;
+    filters?: Partial<ReceiptFilters>;
   }): { items: ReceiptListItem[]; total: number; hasMore: boolean } {
     const q = (params.search ?? '').trim().toLowerCase();
     const matching = this.state.receipts
       .filter((r) => {
         if (r.customerId !== params.customerId) return false;
+        if (!this.matchesReceiptFilters(r, params.filters)) return false;
         if (!q) return true;
         if (r.receiptNumber.toLowerCase().includes(q)) return true;
         if ((r.variableSymbol ?? '').toLowerCase().includes(q)) return true;
@@ -1046,10 +1084,21 @@ class ServerRepository {
       .map(({ customerId: _cid, ...detail }) => detail);
   }
 
-  listReceiptsForMonthRange(customerId: string, fromMonth: string, toMonth: string): ReceiptDetail[] {
+  listReceiptsForMonthRange(
+    customerId: string,
+    fromMonth: string,
+    toMonth: string,
+    filters?: Partial<ReceiptFilters>
+  ): ReceiptDetail[] {
     const [start, end] = fromMonth <= toMonth ? [fromMonth, toMonth] : [toMonth, fromMonth];
     return this.state.receipts
-      .filter((r) => r.customerId === customerId && r.saleMonth >= start && r.saleMonth <= end)
+      .filter(
+        (r) =>
+          r.customerId === customerId &&
+          r.saleMonth >= start &&
+          r.saleMonth <= end &&
+          this.matchesReceiptFilters(r, filters)
+      )
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
       .map(({ customerId: _cid, ...detail }) => detail);
   }

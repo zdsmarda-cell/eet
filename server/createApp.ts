@@ -5,6 +5,7 @@ import type {
   CustomerProfile,
   PaymentMethod,
   ReceiptDetail,
+  ReceiptFilters,
   VatRate,
 } from '../src/types.ts';
 import {
@@ -57,6 +58,18 @@ function isValidMonth(val: string): boolean {
 
 function isValidDate(val: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(val);
+}
+
+function parseReceiptFiltersQuery(query: Request['query']): ReceiptFilters {
+  const rawPayment = typeof query.paymentMethod === 'string' ? query.paymentMethod : 'all';
+  const rawEnv = typeof query.eetEnvironment === 'string' ? query.eetEnvironment : 'all';
+  const rawPrinted = typeof query.printed === 'string' ? query.printed : 'all';
+
+  return {
+    paymentMethod: rawPayment === 'cash' || rawPayment === 'qr' ? rawPayment : 'all',
+    eetEnvironment: rawEnv === 'playground' || rawEnv === 'production' ? rawEnv : 'all',
+    printed: rawPrinted === 'printed' || rawPrinted === 'unprinted' ? rawPrinted : 'all',
+  };
 }
 
 function validateOptionalBankAccountServer(raw: unknown): { value?: string; error?: string } {
@@ -1295,8 +1308,9 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         typeof req.query.month === 'string' && isValidMonth(req.query.month)
           ? req.query.month
           : new Date().toISOString().slice(0, 7);
+      const filters = parseReceiptFiltersQuery(req.query);
 
-      res.json({ month, ...(await store.listDaySummaries(req.customerId!, month)) });
+      res.json({ month, ...(await store.listDaySummaries(req.customerId!, month, filters)) });
     })
   );
 
@@ -1311,6 +1325,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 15));
       const offset = Math.max(0, Number(req.query.offset) || 0);
       const eetFilter = typeof req.query.eetFilter === 'string' ? req.query.eetFilter : 'all';
+      const filters = parseReceiptFiltersQuery(req.query);
 
       res.json({
         date,
@@ -1320,6 +1335,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
           limit,
           offset,
           eetFilter,
+          filters,
         })),
       });
     })
@@ -1332,6 +1348,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 25));
       const offset = Math.max(0, Number(req.query.offset) || 0);
       const search = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '';
+      const filters = parseReceiptFiltersQuery(req.query);
 
       res.json(
         await store.listRecentReceipts({
@@ -1339,6 +1356,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
           limit,
           offset,
           search,
+          filters,
         })
       );
     })
@@ -1748,15 +1766,31 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
           ? req.query.toMonth
           : fromMonth;
 
-      const receipts = await store.listReceiptsForMonthRange(customer.id, fromMonth, toMonth);
+      const filters = parseReceiptFiltersQuery(req.query);
+      const receipts = await store.listReceiptsForMonthRange(
+        customer.id,
+        fromMonth,
+        toMonth,
+        filters
+      );
       const buffer = await generateAccountingExcelBuffer({
         customer,
         receipts,
         fromMonth,
         toMonth,
+        filters,
       });
 
-      const fileName = `trhkasa-ucetnictvi-${fromMonth}${toMonth !== fromMonth ? `_${toMonth}` : ''}.xlsx`;
+      const filterSuffixParts: string[] = [];
+      if (filters.paymentMethod !== 'all') filterSuffixParts.push(filters.paymentMethod);
+      if (filters.eetEnvironment !== 'all') {
+        filterSuffixParts.push(filters.eetEnvironment === 'production' ? 'ostre' : 'test');
+      }
+      if (filters.printed !== 'all') {
+        filterSuffixParts.push(filters.printed === 'printed' ? 'tisteno' : 'netisteno');
+      }
+      const filterSuffix = filterSuffixParts.length > 0 ? `-${filterSuffixParts.join('-')}` : '';
+      const fileName = `trhkasa-ucetnictvi-${fromMonth}${toMonth !== fromMonth ? `_${toMonth}` : ''}${filterSuffix}.xlsx`;
       res.setHeader(
         'Content-Type',
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
