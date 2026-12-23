@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Thermal paper serrated bottom edge */
+.receipt-serrated {
+  background-image: linear-gradient(135deg, #ffffff 50%, transparent 50%),
+    linear-gradient(225deg, #ffffff 50%, transparent 50%);
+  background-position: bottom left;
+  background-size: 12px 12px;
+  background-repeat: repeat-x;
+}
+
+/* Thermal receipt print styling for browser/OS printing fallback */
+@media print {
+  @page {
+    margin: 0;
+    size: 58mm auto;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  #thermal-receipt-print-area,
+  #thermal-receipt-print-area * {
+    visibility: visible;
+  }
+
+  #thermal-receipt-print-area {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 58mm;
+    padding: 3mm 2mm;
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+}

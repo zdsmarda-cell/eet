@@ -1,0 +1,1360 @@
+import crypto from 'node:crypto';
+import mysql, { type Pool, type RowDataPacket } from 'mysql2/promise';
+import type {
+  CartItem,
+  CategorySummary,
+  CustomerProfile,
+  DaySummary,
+  EetDeliveryStatus,
+  EetEnvironment,
+  EetMode,
+  EetTransmissionLog,
+  PaymentMethod,
+  ProductItem,
+  ReceiptDetail,
+  ReceiptListItem,
+  RegisterItem,
+  VatRate,
+} from '../src/types.ts';
+import { CERT_ENCRYPTION_KEY, hashPassword, sha256Hex } from './auth.ts';
+import type { RuntimeConfig } from './config.ts';
+import { calculateVatBreakdownServer } from './eetEngine.ts';
+import type { DataStore, StoredCustomerAuth } from './dataStore.ts';
+
+type SqlParam = string | number | boolean | null;
+
+function encryptCertificatePayload(rawBase64: string, passphrase: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', CERT_ENCRYPTION_KEY, iv);
+  const payload = JSON.stringify({ data: rawBase64, hasPass: Boolean(passphrase) });
+  const encrypted = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function toIso(val: unknown): string {
+  if (val instanceof Date) return val.toISOString();
+  if (typeof val === 'string') {
+    if (val.includes('T')) return val;
+    return new Date(val.replace(' ', 'T') + 'Z').toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function toIsoNullable(val: unknown): string | undefined {
+  if (val === null || val === undefined || val === '') return undefined;
+  return toIso(val);
+}
+
+function toMysqlDateTime(iso: string | undefined | null): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString().replace('T', ' ').replace('Z', '');
+}
+
+function toDateOnly(val: unknown): string {
+  if (val instanceof Date) return val.toISOString().slice(0, 10);
+  if (typeof val === 'string') return val.slice(0, 10);
+  return new Date().toISOString().slice(0, 10);
+}
+
+function mapCustomerRow(row: RowDataPacket): CustomerProfile {
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    stallName: String(row.stall_name || ''),
+    ownerName: String(row.owner_name || ''),
+    street: String(row.street || ''),
+    houseNumber: String(row.house_number || ''),
+    postalCode: String(row.postal_code || ''),
+    city: String(row.city || ''),
+    ico: String(row.ico || ''),
+    dic: String(row.dic || ''),
+    isVatPayer: Boolean(row.is_vat_payer),
+    eetEnabled: Boolean(row.eet_enabled),
+    eetEnvironment: row.eet_environment === 'production' ? 'production' : 'playground',
+    eetMode: row.eet_mode === 'simplified' ? 'simplified' : 'regular',
+    eetCustomUrl: String(row.eet_custom_url || ''),
+    simulateOffline: Boolean(row.simulate_offline),
+    activeRegisterId: row.active_register_id ? String(row.active_register_id) : null,
+    iban: String(row.iban || ''),
+    receiptQrMode:
+      row.receipt_qr_mode === 'spayd' || row.receipt_qr_mode === 'both'
+        ? row.receipt_qr_mode
+        : 'eet',
+    receiptFooter: String(row.receipt_footer || ''),
+    paperWidth: Number(row.paper_width) === 80 ? 80 : 58,
+    diacriticsMode:
+      row.diacritics_mode === 'cp852' || row.diacritics_mode === 'utf8'
+        ? row.diacritics_mode
+        : 'ascii',
+    autoPrintOnSale: Boolean(row.auto_print),
+    createdAt: toIso(row.created_at),
+  };
+}
+
+function mapRegisterRow(row: RowDataPacket): RegisterItem {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    idProvoz: String(row.id_provoz),
+    idPokl: String(row.id_pokl),
+    hasCertificate: Boolean(row.has_cert),
+    certificateFileName: row.cert_file_name ? String(row.cert_file_name) : null,
+    certificateFingerprint: row.cert_fingerprint ? String(row.cert_fingerprint) : null,
+    certificateUploadedAt: row.cert_uploaded_at ? toIso(row.cert_uploaded_at) : null,
+    active: Boolean(row.active),
+    createdAt: toIso(row.created_at),
+  };
+}
+
+const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS customers (
+    id VARCHAR(64) PRIMARY KEY,
+    email VARCHAR(190) NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NOT NULL,
+    stall_name VARCHAR(160) NOT NULL,
+    owner_name VARCHAR(160) NOT NULL DEFAULT '',
+    street VARCHAR(160) NOT NULL DEFAULT '',
+    house_number VARCHAR(32) NOT NULL DEFAULT '',
+    postal_code VARCHAR(16) NOT NULL DEFAULT '',
+    city VARCHAR(120) NOT NULL DEFAULT '',
+    ico VARCHAR(20) NOT NULL DEFAULT '',
+    dic VARCHAR(24) NOT NULL DEFAULT '',
+    is_vat_payer TINYINT(1) NOT NULL DEFAULT 1,
+    eet_enabled TINYINT(1) NOT NULL DEFAULT 1,
+    eet_environment ENUM('playground', 'production') NOT NULL DEFAULT 'playground',
+    eet_mode ENUM('regular', 'simplified') NOT NULL DEFAULT 'regular',
+    eet_custom_url VARCHAR(512) NOT NULL DEFAULT '',
+    simulate_offline TINYINT(1) NOT NULL DEFAULT 0,
+    active_register_id VARCHAR(64) NULL,
+    iban VARCHAR(40) NOT NULL DEFAULT '',
+    receipt_qr_mode ENUM('eet', 'spayd', 'both') NOT NULL DEFAULT 'eet',
+    receipt_footer VARCHAR(255) NOT NULL DEFAULT '',
+    paper_width SMALLINT NOT NULL DEFAULT 58,
+    diacritics_mode ENUM('ascii', 'cp852', 'utf8') NOT NULL DEFAULT 'ascii',
+    auto_print TINYINT(1) NOT NULL DEFAULT 1,
+    receipt_seq_year INT NOT NULL DEFAULT 2026,
+    receipt_seq_num INT NOT NULL DEFAULT 0,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci`,
+  `CREATE TABLE IF NOT EXISTS registers (
+    id VARCHAR(64) PRIMARY KEY,
+    customer_id VARCHAR(64) NOT NULL,
+    name VARCHAR(160) NOT NULL,
+    id_provoz VARCHAR(16) NOT NULL DEFAULT '11',
+    id_pokl VARCHAR(32) NOT NULL DEFAULT 'POKL-01',
+    cert_file_name VARCHAR(200) NULL,
+    cert_fingerprint CHAR(64) NULL,
+    cert_encrypted_blob MEDIUMTEXT NULL,
+    cert_uploaded_at DATETIME(3) NULL,
+    active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_reg_customer (customer_id, active),
+    CONSTRAINT fk_reg_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci`,
+  `CREATE TABLE IF NOT EXISTS refresh_tokens (
+    token_id VARCHAR(64) PRIMARY KEY,
+    customer_id VARCHAR(64) NOT NULL,
+    token_hash CHAR(64) NOT NULL,
+    expires_at DATETIME(3) NOT NULL,
+    revoked_at DATETIME(3) NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_rt_customer (customer_id),
+    CONSTRAINT fk_rt_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci`,
+  `CREATE TABLE IF NOT EXISTS categories (
+    id VARCHAR(64) PRIMARY KEY,
+    customer_id VARCHAR(64) NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    sort_order INT NOT NULL DEFAULT 0,
+    active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_cat_customer_order (customer_id, active, sort_order),
+    CONSTRAINT fk_cat_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci`,
+  `CREATE TABLE IF NOT EXISTS products (
+    id VARCHAR(64) PRIMARY KEY,
+    customer_id VARCHAR(64) NOT NULL,
+    category_id VARCHAR(64) NOT NULL,
+    name VARCHAR(160) NOT NULL,
+    default_price DECIMAL(10,2) NULL,
+    vat_rate TINYINT NOT NULL DEFAULT 12,
+    sort_order INT NOT NULL DEFAULT 0,
+    active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_prod_lazy (customer_id, category_id, active, sort_order),
+    CONSTRAINT fk_prod_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE,
+    CONSTRAINT fk_prod_category FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci`,
+  `CREATE TABLE IF NOT EXISTS receipts (
+    id VARCHAR(64) PRIMARY KEY,
+    customer_id VARCHAR(64) NOT NULL,
+    register_id VARCHAR(64) NULL,
+    register_name VARCHAR(160) NOT NULL DEFAULT '',
+    id_provoz VARCHAR(16) NOT NULL DEFAULT '11',
+    id_pokl VARCHAR(32) NOT NULL DEFAULT 'POKL-01',
+    receipt_number VARCHAR(32) NOT NULL,
+    created_at DATETIME(3) NOT NULL,
+    sale_date DATE NOT NULL,
+    sale_month CHAR(7) NOT NULL,
+    total_amount DECIMAL(12,2) NULL,
+    is_summary_only TINYINT(1) NOT NULL DEFAULT 0,
+    payment_method ENUM('cash', 'qr', 'card') NOT NULL DEFAULT 'cash',
+    cash_received DECIMAL(12,2) NULL,
+    cash_change DECIMAL(12,2) NULL,
+    is_vat_payer_snapshot TINYINT(1) NOT NULL,
+    eet_requested TINYINT(1) NOT NULL DEFAULT 1,
+    eet_status ENUM('sent_immediate', 'sent_delayed', 'pending_offline', 'not_registered') NOT NULL,
+    eet_environment ENUM('playground', 'production') NOT NULL DEFAULT 'playground',
+    eet_mode ENUM('regular', 'simplified') NOT NULL DEFAULT 'regular',
+    eet_fik VARCHAR(80) NULL,
+    eet_bkp VARCHAR(80) NULL,
+    eet_pkp TEXT NULL,
+    eet_generated_offline_at DATETIME(3) NULL,
+    eet_sent_at DATETIME(3) NULL,
+    eet_attempts INT NOT NULL DEFAULT 0,
+    eet_last_error VARCHAR(255) NULL,
+    eet_xml_payload MEDIUMTEXT NULL,
+    is_storno TINYINT(1) NOT NULL DEFAULT 0,
+    storno_of_receipt_number VARCHAR(32) NULL,
+    stornoed_by_receipt_no VARCHAR(32) NULL,
+    qr_payload TEXT NOT NULL,
+    spayd_payload TEXT NULL,
+    printed_at DATETIME(3) NULL,
+    INDEX idx_rcp_cust_date (customer_id, sale_date, created_at),
+    INDEX idx_rcp_cust_month (customer_id, sale_month, created_at),
+    INDEX idx_rcp_cust_eet (customer_id, eet_status),
+    CONSTRAINT fk_rcp_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE,
+    CONSTRAINT fk_rcp_register FOREIGN KEY (register_id) REFERENCES registers(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci`,
+  `CREATE TABLE IF NOT EXISTS receipt_items (
+    id VARCHAR(64) PRIMARY KEY,
+    receipt_id VARCHAR(64) NOT NULL,
+    product_id VARCHAR(64) NULL,
+    category_name VARCHAR(120) NOT NULL DEFAULT '',
+    name VARCHAR(160) NOT NULL,
+    unit_price DECIMAL(10,2) NULL,
+    quantity INT NOT NULL DEFAULT 1,
+    vat_rate TINYINT NOT NULL DEFAULT 0,
+    INDEX idx_ri_receipt (receipt_id),
+    CONSTRAINT fk_ri_receipt FOREIGN KEY (receipt_id) REFERENCES receipts(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci`,
+  `CREATE TABLE IF NOT EXISTS eet_transmissions (
+    id VARCHAR(64) PRIMARY KEY,
+    receipt_id VARCHAR(64) NOT NULL,
+    customer_id VARCHAR(64) NOT NULL,
+    attempted_at DATETIME(3) NOT NULL,
+    environment ENUM('playground', 'production') NOT NULL DEFAULT 'playground',
+    outcome ENUM('sent_immediate', 'sent_delayed', 'queued_offline', 'failed') NOT NULL,
+    first_submission TINYINT(1) NOT NULL DEFAULT 1,
+    fik VARCHAR(80) NULL,
+    message VARCHAR(255) NOT NULL DEFAULT '',
+    INDEX idx_et_receipt (receipt_id, attempted_at),
+    CONSTRAINT fk_et_receipt FOREIGN KEY (receipt_id) REFERENCES receipts(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci`,
+];
+
+export class MariaDbRepository implements DataStore {
+  readonly backendName = 'mariadb' as const;
+  private pool: Pool;
+
+  constructor(config: RuntimeConfig) {
+    this.pool = mysql.createPool({
+      host: config.dbHost,
+      port: config.dbPort,
+      user: config.dbUser,
+      password: config.dbPassword,
+      database: config.dbName,
+      charset: 'utf8mb4',
+      waitForConnections: true,
+      connectionLimit: 10,
+      queueLimit: 0,
+    });
+  }
+
+  async init(): Promise<void> {
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.ping();
+      for (const ddl of SCHEMA_STATEMENTS) {
+        await conn.execute(ddl);
+      }
+    } finally {
+      conn.release();
+    }
+  }
+
+  async findCustomerByEmail(email: string): Promise<StoredCustomerAuth | null> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT id, email, password_hash FROM customers WHERE LOWER(email) = ? LIMIT 1',
+      [email.trim().toLowerCase()]
+    );
+    if (rows.length === 0) return null;
+    return {
+      id: String(rows[0].id),
+      email: String(rows[0].email),
+      passwordHash: String(rows[0].password_hash),
+    };
+  }
+
+  async getCustomerProfile(id: string): Promise<CustomerProfile | null> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT * FROM customers WHERE id = ? LIMIT 1',
+      [id]
+    );
+    return rows.length > 0 ? mapCustomerRow(rows[0]) : null;
+  }
+
+  async createCustomer(params: {
+    email: string;
+    password: string;
+    stallName: string;
+    ownerName: string;
+    street: string;
+    houseNumber: string;
+    postalCode: string;
+    city: string;
+    ico: string;
+    dic: string;
+    isVatPayer: boolean;
+  }): Promise<CustomerProfile> {
+    const nowIso = new Date().toISOString();
+    const nowSql = toMysqlDateTime(nowIso)!;
+    const id = `cust-${crypto.randomUUID().slice(0, 8)}`;
+    const defaultRegId = `reg-${crypto.randomUUID().slice(0, 8)}`;
+    const cat1Id = `cat-${crypto.randomUUID().slice(0, 8)}`;
+    const cat2Id = `cat-${crypto.randomUUID().slice(0, 8)}`;
+    const defaultFoodVat: VatRate = params.isVatPayer ? 12 : 0;
+    const defaultDrinkVat: VatRate = params.isVatPayer ? 21 : 0;
+
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.execute(
+        `INSERT INTO customers (
+          id, email, password_hash, stall_name, owner_name,
+          street, house_number, postal_code, city, ico, dic,
+          is_vat_payer, eet_enabled, eet_environment, eet_mode,
+          active_register_id, receipt_qr_mode, receipt_footer,
+          paper_width, diacritics_mode, auto_print, receipt_seq_year, receipt_seq_num, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'playground', 'regular', ?, 'eet', 'Děkujeme za nákup!', 58, 'ascii', 1, ?, 0, ?)`,
+        [
+          id,
+          params.email.trim().toLowerCase(),
+          hashPassword(params.password),
+          params.stallName.trim(),
+          params.ownerName.trim() || params.stallName.trim(),
+          params.street.trim(),
+          params.houseNumber.trim(),
+          params.postalCode.trim(),
+          params.city.trim(),
+          params.ico.trim(),
+          params.dic.trim(),
+          params.isVatPayer ? 1 : 0,
+          defaultRegId,
+          new Date().getFullYear(),
+          nowSql,
+        ]
+      );
+
+      await conn.execute(
+        `INSERT INTO registers (id, customer_id, name, id_provoz, id_pokl, active, created_at)
+         VALUES (?, ?, 'Hlavní pokladna', '11', 'POKL-01', 1, ?)`,
+        [defaultRegId, id, nowSql]
+      );
+
+      await conn.execute(
+        `INSERT INTO categories (id, customer_id, name, sort_order, active, created_at)
+         VALUES (?, ?, 'Hlavní nabídka', 1, 1, ?), (?, ?, 'Nápoje', 2, 1, ?)`,
+        [cat1Id, id, nowSql, cat2Id, id, nowSql]
+      );
+
+      await conn.execute(
+        `INSERT INTO products (id, customer_id, category_id, name, default_price, vat_rate, sort_order, active, created_at)
+         VALUES (?, ?, ?, 'Stánková specialita', NULL, ?, 1, 1, ?),
+                (?, ?, ?, 'Nápoj dle výběru', NULL, ?, 1, 1, ?)`,
+        [
+          `prod-${crypto.randomUUID().slice(0, 8)}`,
+          id,
+          cat1Id,
+          defaultFoodVat,
+          nowSql,
+          `prod-${crypto.randomUUID().slice(0, 8)}`,
+          id,
+          cat2Id,
+          defaultDrinkVat,
+          nowSql,
+        ]
+      );
+
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+
+    const created = await this.getCustomerProfile(id);
+    if (!created) throw new Error('Nepodařilo se načíst nově vytvořeného zákazníka.');
+    return created;
+  }
+
+  async updateCustomerProfile(
+    customerId: string,
+    patch: Partial<Omit<CustomerProfile, 'id' | 'email' | 'createdAt'>>
+  ): Promise<CustomerProfile | null> {
+    const columnMap: Array<[keyof typeof patch, string, (v: unknown) => SqlParam]> = [
+      ['stallName', 'stall_name', (v) => String(v)],
+      ['ownerName', 'owner_name', (v) => String(v)],
+      ['street', 'street', (v) => String(v)],
+      ['houseNumber', 'house_number', (v) => String(v)],
+      ['postalCode', 'postal_code', (v) => String(v)],
+      ['city', 'city', (v) => String(v)],
+      ['ico', 'ico', (v) => String(v)],
+      ['dic', 'dic', (v) => String(v)],
+      ['isVatPayer', 'is_vat_payer', (v) => (v ? 1 : 0)],
+      ['eetEnabled', 'eet_enabled', (v) => (v ? 1 : 0)],
+      ['eetEnvironment', 'eet_environment', (v) => String(v)],
+      ['eetMode', 'eet_mode', (v) => String(v)],
+      ['eetCustomUrl', 'eet_custom_url', (v) => String(v)],
+      ['simulateOffline', 'simulate_offline', (v) => (v ? 1 : 0)],
+      ['activeRegisterId', 'active_register_id', (v) => (v === null ? null : String(v))],
+      ['iban', 'iban', (v) => String(v)],
+      ['receiptQrMode', 'receipt_qr_mode', (v) => String(v)],
+      ['receiptFooter', 'receipt_footer', (v) => String(v)],
+      ['paperWidth', 'paper_width', (v) => Number(v)],
+      ['diacriticsMode', 'diacritics_mode', (v) => String(v)],
+      ['autoPrintOnSale', 'auto_print', (v) => (v ? 1 : 0)],
+    ];
+
+    const sets: string[] = [];
+    const values: SqlParam[] = [];
+    for (const [key, col, convert] of columnMap) {
+      if (patch[key] !== undefined) {
+        sets.push(`${col} = ?`);
+        values.push(convert(patch[key]));
+      }
+    }
+
+    if (sets.length > 0) {
+      values.push(customerId);
+      await this.pool.execute(`UPDATE customers SET ${sets.join(', ')} WHERE id = ?`, values);
+    }
+
+    return this.getCustomerProfile(customerId);
+  }
+
+  // ---- Registers ----
+
+  async listRegisters(customerId: string): Promise<RegisterItem[]> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT id, name, id_provoz, id_pokl, cert_file_name, cert_fingerprint,
+              (cert_encrypted_blob IS NOT NULL) AS has_cert,
+              cert_uploaded_at, active, created_at
+       FROM registers
+       WHERE customer_id = ?
+       ORDER BY created_at ASC`,
+      [customerId]
+    );
+    return rows.map(mapRegisterRow);
+  }
+
+  async getRegisterForSale(
+    customerId: string,
+    requestedRegisterId?: string | null
+  ): Promise<RegisterItem> {
+    const registers = await this.listRegisters(customerId);
+    const customer = await this.getCustomerProfile(customerId);
+    const picked =
+      registers.find((r) => r.id === requestedRegisterId) ??
+      registers.find((r) => r.id === customer?.activeRegisterId) ??
+      registers[0];
+
+    if (picked) return picked;
+
+    return {
+      id: 'default',
+      name: 'Výchozí pokladna',
+      idProvoz: '11',
+      idPokl: 'POKL-01',
+      hasCertificate: false,
+      certificateFileName: null,
+      certificateFingerprint: null,
+      certificateUploadedAt: null,
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  async createRegister(params: {
+    customerId: string;
+    name: string;
+    idProvoz: string;
+    idPokl: string;
+    certificateFileName?: string | null;
+    certificateBase64?: string | null;
+    certificatePassphrase?: string;
+  }): Promise<RegisterItem> {
+    const id = `reg-${crypto.randomUUID().slice(0, 8)}`;
+    const nowIso = new Date().toISOString();
+    const nowSql = toMysqlDateTime(nowIso)!;
+    const hasCert = Boolean(params.certificateBase64 && params.certificateFileName);
+    const certFileName = hasCert ? params.certificateFileName!.trim().slice(0, 180) : null;
+    const certFingerprint = hasCert ? sha256Hex(params.certificateBase64!) : null;
+    const certEncrypted = hasCert
+      ? encryptCertificatePayload(params.certificateBase64!, params.certificatePassphrase ?? '')
+      : null;
+
+    await this.pool.execute(
+      `INSERT INTO registers (
+        id, customer_id, name, id_provoz, id_pokl,
+        cert_file_name, cert_fingerprint, cert_encrypted_blob, cert_uploaded_at, active, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      [
+        id,
+        params.customerId,
+        params.name.trim(),
+        params.idProvoz.trim() || '11',
+        params.idPokl.trim() || 'POKL-01',
+        certFileName,
+        certFingerprint,
+        certEncrypted,
+        hasCert ? nowSql : null,
+        nowSql,
+      ]
+    );
+
+    await this.pool.execute(
+      'UPDATE customers SET active_register_id = ? WHERE id = ? AND active_register_id IS NULL',
+      [id, params.customerId]
+    );
+
+    return {
+      id,
+      name: params.name.trim(),
+      idProvoz: params.idProvoz.trim() || '11',
+      idPokl: params.idPokl.trim() || 'POKL-01',
+      hasCertificate: hasCert,
+      certificateFileName: certFileName,
+      certificateFingerprint: certFingerprint,
+      certificateUploadedAt: hasCert ? nowIso : null,
+      active: true,
+      createdAt: nowIso,
+    };
+  }
+
+  async updateRegister(
+    customerId: string,
+    registerId: string,
+    patch: {
+      name?: string;
+      idProvoz?: string;
+      idPokl?: string;
+      active?: boolean;
+      certificateFileName?: string | null;
+      certificateBase64?: string | null;
+      certificatePassphrase?: string;
+      removeCertificate?: boolean;
+    }
+  ): Promise<RegisterItem | null> {
+    const sets: string[] = [];
+    const values: SqlParam[] = [];
+
+    if (patch.name !== undefined) {
+      sets.push('name = ?');
+      values.push(patch.name.trim());
+    }
+    if (patch.idProvoz !== undefined) {
+      sets.push('id_provoz = ?');
+      values.push(patch.idProvoz.trim() || '11');
+    }
+    if (patch.idPokl !== undefined) {
+      sets.push('id_pokl = ?');
+      values.push(patch.idPokl.trim() || 'POKL-01');
+    }
+    if (patch.active !== undefined) {
+      sets.push('active = ?');
+      values.push(patch.active ? 1 : 0);
+    }
+
+    if (patch.removeCertificate) {
+      sets.push(
+        'cert_file_name = NULL, cert_fingerprint = NULL, cert_encrypted_blob = NULL, cert_uploaded_at = NULL'
+      );
+    } else if (patch.certificateBase64 && patch.certificateFileName) {
+      sets.push(
+        'cert_file_name = ?, cert_fingerprint = ?, cert_encrypted_blob = ?, cert_uploaded_at = ?'
+      );
+      values.push(
+        patch.certificateFileName.trim().slice(0, 180),
+        sha256Hex(patch.certificateBase64),
+        encryptCertificatePayload(patch.certificateBase64, patch.certificatePassphrase ?? ''),
+        toMysqlDateTime(new Date().toISOString())
+      );
+    }
+
+    if (sets.length > 0) {
+      values.push(registerId, customerId);
+      await this.pool.execute(
+        `UPDATE registers SET ${sets.join(', ')} WHERE id = ? AND customer_id = ?`,
+        values
+      );
+    }
+
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT id, name, id_provoz, id_pokl, cert_file_name, cert_fingerprint,
+              (cert_encrypted_blob IS NOT NULL) AS has_cert,
+              cert_uploaded_at, active, created_at
+       FROM registers WHERE id = ? AND customer_id = ? LIMIT 1`,
+      [registerId, customerId]
+    );
+    return rows.length > 0 ? mapRegisterRow(rows[0]) : null;
+  }
+
+  async deleteRegister(customerId: string, registerId: string): Promise<boolean> {
+    const [res] = await this.pool.execute(
+      'DELETE FROM registers WHERE id = ? AND customer_id = ?',
+      [registerId, customerId]
+    );
+    const affected = (res as { affectedRows?: number }).affectedRows ?? 0;
+    if (affected === 0) return false;
+
+    const [rem] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT id FROM registers WHERE customer_id = ? ORDER BY created_at ASC LIMIT 1',
+      [customerId]
+    );
+    const nextId = rem.length > 0 ? String(rem[0].id) : null;
+    await this.pool.execute(
+      'UPDATE customers SET active_register_id = ? WHERE id = ? AND active_register_id = ?',
+      [nextId, customerId, registerId]
+    );
+    return true;
+  }
+
+  // ---- Refresh Tokens ----
+
+  async saveRefreshToken(params: {
+    tokenId: string;
+    customerId: string;
+    token: string;
+    expiresAt: string;
+  }): Promise<void> {
+    await this.pool.execute(
+      'DELETE FROM refresh_tokens WHERE customer_id = ? AND (revoked_at IS NOT NULL OR expires_at < NOW(3))',
+      [params.customerId]
+    );
+    await this.pool.execute(
+      `INSERT INTO refresh_tokens (token_id, customer_id, token_hash, expires_at)
+       VALUES (?, ?, ?, ?)`,
+      [params.tokenId, params.customerId, sha256Hex(params.token), toMysqlDateTime(params.expiresAt)]
+    );
+  }
+
+  async verifyAndConsumeRefreshToken(tokenId: string, token: string): Promise<boolean> {
+    const [res] = await this.pool.execute(
+      `UPDATE refresh_tokens
+       SET revoked_at = NOW(3)
+       WHERE token_id = ? AND token_hash = ? AND revoked_at IS NULL AND expires_at > NOW(3)`,
+      [tokenId, sha256Hex(token)]
+    );
+    return ((res as { affectedRows?: number }).affectedRows ?? 0) > 0;
+  }
+
+  async revokeRefreshToken(tokenId: string): Promise<void> {
+    await this.pool.execute(
+      'UPDATE refresh_tokens SET revoked_at = NOW(3) WHERE token_id = ?',
+      [tokenId]
+    );
+  }
+
+  // ---- Categories & Products (Lazy) ----
+
+  async listCategories(customerId: string, includeInactive = false): Promise<CategorySummary[]> {
+    const activeClause = includeInactive ? '' : 'AND c.active = 1';
+    const prodActiveClause = includeInactive ? '' : 'AND p.active = 1';
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT c.id, c.name, c.sort_order, c.active,
+              COUNT(p.id) AS product_count
+       FROM categories c
+       LEFT JOIN products p
+         ON p.category_id = c.id AND p.customer_id = c.customer_id ${prodActiveClause}
+       WHERE c.customer_id = ? ${activeClause}
+       GROUP BY c.id, c.name, c.sort_order, c.active
+       ORDER BY c.sort_order ASC`,
+      [customerId]
+    );
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      sortOrder: Number(r.sort_order),
+      active: Boolean(r.active),
+      productCount: Number(r.product_count),
+    }));
+  }
+
+  async createCategory(customerId: string, name: string): Promise<CategorySummary> {
+    const [maxRows] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT COALESCE(MAX(sort_order), 0) AS m FROM categories WHERE customer_id = ?',
+      [customerId]
+    );
+    const sortOrder = Number(maxRows[0]?.m ?? 0) + 1;
+    const id = `cat-${crypto.randomUUID().slice(0, 8)}`;
+    await this.pool.execute(
+      'INSERT INTO categories (id, customer_id, name, sort_order, active) VALUES (?, ?, ?, ?, 1)',
+      [id, customerId, name.trim(), sortOrder]
+    );
+    return { id, name: name.trim(), sortOrder, active: true, productCount: 0 };
+  }
+
+  async updateCategory(
+    customerId: string,
+    categoryId: string,
+    patch: { name?: string; active?: boolean; sortOrder?: number }
+  ): Promise<CategorySummary | null> {
+    const sets: string[] = [];
+    const values: SqlParam[] = [];
+    if (patch.name !== undefined) {
+      sets.push('name = ?');
+      values.push(patch.name.trim());
+    }
+    if (patch.active !== undefined) {
+      sets.push('active = ?');
+      values.push(patch.active ? 1 : 0);
+    }
+    if (patch.sortOrder !== undefined) {
+      sets.push('sort_order = ?');
+      values.push(patch.sortOrder);
+    }
+    if (sets.length > 0) {
+      values.push(categoryId, customerId);
+      await this.pool.execute(
+        `UPDATE categories SET ${sets.join(', ')} WHERE id = ? AND customer_id = ?`,
+        values
+      );
+    }
+
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT c.id, c.name, c.sort_order, c.active,
+              (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.customer_id = c.customer_id AND p.active = 1) AS product_count
+       FROM categories c WHERE c.id = ? AND c.customer_id = ? LIMIT 1`,
+      [categoryId, customerId]
+    );
+    if (rows.length === 0) return null;
+    const r = rows[0];
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      sortOrder: Number(r.sort_order),
+      active: Boolean(r.active),
+      productCount: Number(r.product_count),
+    };
+  }
+
+  async deleteCategory(customerId: string, categoryId: string): Promise<boolean> {
+    const [res] = await this.pool.execute(
+      'DELETE FROM categories WHERE id = ? AND customer_id = ?',
+      [categoryId, customerId]
+    );
+    return ((res as { affectedRows?: number }).affectedRows ?? 0) > 0;
+  }
+
+  async listProductsByCategory(params: {
+    customerId: string;
+    categoryId: string;
+    limit: number;
+    offset: number;
+    includeInactive?: boolean;
+  }): Promise<{ items: ProductItem[]; total: number; hasMore: boolean }> {
+    const activeClause = params.includeInactive ? '' : 'AND active = 1';
+    const [countRows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT COUNT(*) AS cnt FROM products WHERE customer_id = ? AND category_id = ? ${activeClause}`,
+      [params.customerId, params.categoryId]
+    );
+    const total = Number(countRows[0]?.cnt ?? 0);
+
+    const limitInt = Math.max(1, Math.min(100, Math.floor(params.limit)));
+    const offsetInt = Math.max(0, Math.floor(params.offset));
+
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT id, category_id, name, default_price, vat_rate, sort_order, active
+       FROM products
+       WHERE customer_id = ? AND category_id = ? ${activeClause}
+       ORDER BY sort_order ASC
+       LIMIT ? OFFSET ?`,
+      [params.customerId, params.categoryId, limitInt, offsetInt]
+    );
+
+    const items: ProductItem[] = rows.map((r) => ({
+      id: String(r.id),
+      categoryId: String(r.category_id),
+      name: String(r.name),
+      defaultPrice: r.default_price === null ? null : Number(r.default_price),
+      vatRate: (Number(r.vat_rate) === 21 ? 21 : Number(r.vat_rate) === 12 ? 12 : 0) as VatRate,
+      sortOrder: Number(r.sort_order),
+      active: Boolean(r.active),
+    }));
+
+    return { items, total, hasMore: offsetInt + items.length < total };
+  }
+
+  async createProduct(params: {
+    customerId: string;
+    categoryId: string;
+    name: string;
+    defaultPrice: number | null;
+    vatRate: VatRate;
+  }): Promise<ProductItem | null> {
+    const [catRows] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT id FROM categories WHERE id = ? AND customer_id = ? LIMIT 1',
+      [params.categoryId, params.customerId]
+    );
+    if (catRows.length === 0) return null;
+
+    const [maxRows] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT COALESCE(MAX(sort_order), 0) AS m FROM products WHERE customer_id = ? AND category_id = ?',
+      [params.customerId, params.categoryId]
+    );
+    const sortOrder = Number(maxRows[0]?.m ?? 0) + 1;
+    const id = `prod-${crypto.randomUUID().slice(0, 8)}`;
+
+    await this.pool.execute(
+      `INSERT INTO products (id, customer_id, category_id, name, default_price, vat_rate, sort_order, active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+      [id, params.customerId, params.categoryId, params.name.trim(), params.defaultPrice, params.vatRate, sortOrder]
+    );
+
+    return {
+      id,
+      categoryId: params.categoryId,
+      name: params.name.trim(),
+      defaultPrice: params.defaultPrice,
+      vatRate: params.vatRate,
+      sortOrder,
+      active: true,
+    };
+  }
+
+  async updateProduct(
+    customerId: string,
+    productId: string,
+    patch: {
+      name?: string;
+      defaultPrice?: number | null;
+      vatRate?: VatRate;
+      categoryId?: string;
+      active?: boolean;
+    }
+  ): Promise<ProductItem | null> {
+    const sets: string[] = [];
+    const values: SqlParam[] = [];
+    if (patch.name !== undefined) {
+      sets.push('name = ?');
+      values.push(patch.name.trim());
+    }
+    if (patch.defaultPrice !== undefined) {
+      sets.push('default_price = ?');
+      values.push(patch.defaultPrice);
+    }
+    if (patch.vatRate !== undefined) {
+      sets.push('vat_rate = ?');
+      values.push(patch.vatRate);
+    }
+    if (patch.categoryId !== undefined) {
+      sets.push('category_id = ?');
+      values.push(patch.categoryId);
+    }
+    if (patch.active !== undefined) {
+      sets.push('active = ?');
+      values.push(patch.active ? 1 : 0);
+    }
+
+    if (sets.length > 0) {
+      values.push(productId, customerId);
+      await this.pool.execute(
+        `UPDATE products SET ${sets.join(', ')} WHERE id = ? AND customer_id = ?`,
+        values
+      );
+    }
+
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT id, category_id, name, default_price, vat_rate, sort_order, active
+       FROM products WHERE id = ? AND customer_id = ? LIMIT 1`,
+      [productId, customerId]
+    );
+    if (rows.length === 0) return null;
+    const r = rows[0];
+    return {
+      id: String(r.id),
+      categoryId: String(r.category_id),
+      name: String(r.name),
+      defaultPrice: r.default_price === null ? null : Number(r.default_price),
+      vatRate: (Number(r.vat_rate) === 21 ? 21 : Number(r.vat_rate) === 12 ? 12 : 0) as VatRate,
+      sortOrder: Number(r.sort_order),
+      active: Boolean(r.active),
+    };
+  }
+
+  async deleteProduct(customerId: string, productId: string): Promise<boolean> {
+    const [res] = await this.pool.execute(
+      'DELETE FROM products WHERE id = ? AND customer_id = ?',
+      [productId, customerId]
+    );
+    return ((res as { affectedRows?: number }).affectedRows ?? 0) > 0;
+  }
+
+  // ---- Receipts ----
+
+  async nextReceiptNumber(customerId: string): Promise<string> {
+    const year = new Date().getFullYear();
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.execute<RowDataPacket[]>(
+        'SELECT receipt_seq_year, receipt_seq_num FROM customers WHERE id = ? FOR UPDATE',
+        [customerId]
+      );
+      if (rows.length === 0) {
+        await conn.rollback();
+        return `${year}-0001`;
+      }
+      const prevYear = Number(rows[0].receipt_seq_year);
+      const nextNum = prevYear === year ? Number(rows[0].receipt_seq_num) + 1 : 1;
+      await conn.execute(
+        'UPDATE customers SET receipt_seq_year = ?, receipt_seq_num = ? WHERE id = ?',
+        [year, nextNum, customerId]
+      );
+      await conn.commit();
+      return `${year}-${String(nextNum).padStart(4, '0')}`;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async insertReceipt(customerId: string, receipt: ReceiptDetail): Promise<ReceiptDetail> {
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.execute(
+        `INSERT INTO receipts (
+          id, customer_id, register_id, register_name, id_provoz, id_pokl,
+          receipt_number, created_at, sale_date, sale_month,
+          total_amount, is_summary_only, payment_method, cash_received, cash_change,
+          is_vat_payer_snapshot, eet_requested, eet_status, eet_environment, eet_mode,
+          eet_fik, eet_bkp, eet_pkp, eet_generated_offline_at, eet_sent_at,
+          eet_attempts, eet_last_error, eet_xml_payload,
+          is_storno, storno_of_receipt_number, stornoed_by_receipt_no,
+          qr_payload, spayd_payload, printed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          receipt.id,
+          customerId,
+          receipt.registerId && receipt.registerId !== 'default' ? receipt.registerId : null,
+          receipt.registerName,
+          receipt.idProvoz,
+          receipt.idPokl,
+          receipt.receiptNumber,
+          toMysqlDateTime(receipt.createdAt),
+          receipt.saleDate,
+          receipt.saleMonth,
+          receipt.totalAmount,
+          receipt.isSummaryOnly ? 1 : 0,
+          receipt.paymentMethod,
+          receipt.cashReceived ?? null,
+          receipt.cashChange ?? null,
+          receipt.isVatPayerSnapshot ? 1 : 0,
+          receipt.eet.requested ? 1 : 0,
+          receipt.eet.status,
+          receipt.eet.environment,
+          receipt.eet.mode,
+          receipt.eet.fik ?? null,
+          receipt.eet.bkp ?? null,
+          receipt.eet.pkp ?? null,
+          toMysqlDateTime(receipt.eet.generatedOfflineAt),
+          toMysqlDateTime(receipt.eet.sentAt),
+          receipt.eet.attempts,
+          receipt.eet.lastError ?? null,
+          receipt.eet.xmlPayload ?? null,
+          receipt.isStorno ? 1 : 0,
+          receipt.stornoOfReceiptNumber ?? null,
+          receipt.stornoedByReceiptNumber ?? null,
+          receipt.qrPayload,
+          receipt.spaydPayload ?? null,
+          toMysqlDateTime(receipt.printedAt),
+        ]
+      );
+
+      for (const item of receipt.items) {
+        await conn.execute(
+          `INSERT INTO receipt_items (id, receipt_id, product_id, category_name, name, unit_price, quantity, vat_rate)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            `ri-${crypto.randomUUID().slice(0, 10)}`,
+            receipt.id,
+            item.productId,
+            item.categoryName,
+            item.name,
+            item.unitPrice,
+            item.quantity,
+            item.vatRate,
+          ]
+        );
+      }
+
+      for (const tx of receipt.eet.transmissions) {
+        await conn.execute(
+          `INSERT INTO eet_transmissions (id, receipt_id, customer_id, attempted_at, environment, outcome, first_submission, fik, message)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            tx.id,
+            receipt.id,
+            customerId,
+            toMysqlDateTime(tx.attemptedAt),
+            tx.environment,
+            tx.outcome,
+            tx.firstSubmission ? 1 : 0,
+            tx.fik ?? null,
+            tx.message.slice(0, 255),
+          ]
+        );
+      }
+
+      await conn.commit();
+      return receipt;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  }
+
+  private async hydrateReceiptRows(customerId: string, rows: RowDataPacket[]): Promise<ReceiptDetail[]> {
+    if (rows.length === 0) return [];
+    const ids = rows.map((r) => String(r.id));
+    const placeholders = ids.map(() => '?').join(',');
+
+    const [itemRows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT id, receipt_id, product_id, category_name, name, unit_price, quantity, vat_rate
+       FROM receipt_items WHERE receipt_id IN (${placeholders})`,
+      ids
+    );
+    const [txRows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT id, receipt_id, attempted_at, environment, outcome, first_submission, fik, message
+       FROM eet_transmissions WHERE receipt_id IN (${placeholders}) AND customer_id = ?
+       ORDER BY attempted_at ASC`,
+      [...ids, customerId]
+    );
+
+    const itemsByReceipt = new Map<string, CartItem[]>();
+    for (const r of itemRows) {
+      const rid = String(r.receipt_id);
+      const list = itemsByReceipt.get(rid) ?? [];
+      list.push({
+        lineId: String(r.id),
+        productId: r.product_id ? String(r.product_id) : null,
+        categoryName: String(r.category_name || ''),
+        name: String(r.name),
+        unitPrice: r.unit_price === null ? null : Number(r.unit_price),
+        quantity: Number(r.quantity),
+        vatRate: (Number(r.vat_rate) === 21 ? 21 : Number(r.vat_rate) === 12 ? 12 : 0) as VatRate,
+      });
+      itemsByReceipt.set(rid, list);
+    }
+
+    const txByReceipt = new Map<string, EetTransmissionLog[]>();
+    for (const t of txRows) {
+      const rid = String(t.receipt_id);
+      const list = txByReceipt.get(rid) ?? [];
+      list.push({
+        id: String(t.id),
+        attemptedAt: toIso(t.attempted_at),
+        environment: (t.environment === 'production' ? 'production' : 'playground') as EetEnvironment,
+        outcome: t.outcome as EetTransmissionLog['outcome'],
+        firstSubmission: Boolean(t.first_submission),
+        fik: t.fik ? String(t.fik) : undefined,
+        message: String(t.message || ''),
+      });
+      txByReceipt.set(rid, list);
+    }
+
+    return rows.map((r): ReceiptDetail => {
+      const rid = String(r.id);
+      const items = itemsByReceipt.get(rid) ?? [];
+      const isVatPayerSnapshot = Boolean(r.is_vat_payer_snapshot);
+      return {
+        id: rid,
+        receiptNumber: String(r.receipt_number),
+        createdAt: toIso(r.created_at),
+        saleDate: toDateOnly(r.sale_date),
+        saleMonth: String(r.sale_month),
+        registerId: r.register_id ? String(r.register_id) : null,
+        registerName: String(r.register_name || r.id_pokl || ''),
+        idProvoz: String(r.id_provoz || '11'),
+        idPokl: String(r.id_pokl || 'POKL-01'),
+        items,
+        totalAmount: r.total_amount === null ? null : Number(r.total_amount),
+        isSummaryOnly: Boolean(r.is_summary_only),
+        paymentMethod: (r.payment_method || 'cash') as PaymentMethod,
+        cashReceived: r.cash_received === null ? undefined : Number(r.cash_received),
+        cashChange: r.cash_change === null ? undefined : Number(r.cash_change),
+        isVatPayerSnapshot,
+        vatBreakdown: calculateVatBreakdownServer(items, isVatPayerSnapshot),
+        eet: {
+          requested: Boolean(r.eet_requested),
+          status: r.eet_status as EetDeliveryStatus,
+          environment: (r.eet_environment === 'production' ? 'production' : 'playground') as EetEnvironment,
+          mode: (r.eet_mode === 'simplified' ? 'simplified' : 'regular') as EetMode,
+          fik: r.eet_fik ? String(r.eet_fik) : undefined,
+          bkp: r.eet_bkp ? String(r.eet_bkp) : undefined,
+          pkp: r.eet_pkp ? String(r.eet_pkp) : undefined,
+          generatedOfflineAt: toIsoNullable(r.eet_generated_offline_at),
+          sentAt: toIsoNullable(r.eet_sent_at),
+          attempts: Number(r.eet_attempts || 0),
+          lastError: r.eet_last_error ? String(r.eet_last_error) : undefined,
+          xmlPayload: r.eet_xml_payload ? String(r.eet_xml_payload) : undefined,
+          transmissions: txByReceipt.get(rid) ?? [],
+        },
+        isStorno: Boolean(r.is_storno),
+        stornoOfReceiptNumber: r.storno_of_receipt_number ? String(r.storno_of_receipt_number) : undefined,
+        stornoedByReceiptNumber: r.stornoed_by_receipt_no ? String(r.stornoed_by_receipt_no) : undefined,
+        qrPayload: String(r.qr_payload || ''),
+        spaydPayload: r.spayd_payload ? String(r.spayd_payload) : undefined,
+        printedAt: toIsoNullable(r.printed_at),
+      };
+    });
+  }
+
+  async getReceiptDetail(customerId: string, receiptId: string): Promise<ReceiptDetail | null> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT * FROM receipts WHERE id = ? AND customer_id = ? LIMIT 1',
+      [receiptId, customerId]
+    );
+    const hydrated = await this.hydrateReceiptRows(customerId, rows);
+    return hydrated[0] ?? null;
+  }
+
+  async updateReceipt(
+    customerId: string,
+    receiptId: string,
+    updater: (r: ReceiptDetail) => ReceiptDetail
+  ): Promise<ReceiptDetail | null> {
+    const current = await this.getReceiptDetail(customerId, receiptId);
+    if (!current) return null;
+    const updated = updater(current);
+
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.execute(
+        `UPDATE receipts
+         SET eet_status = ?, eet_environment = ?, eet_fik = ?, eet_bkp = ?, eet_pkp = ?,
+             eet_generated_offline_at = ?, eet_sent_at = ?, eet_attempts = ?, eet_last_error = ?,
+             eet_xml_payload = ?, stornoed_by_receipt_no = ?, qr_payload = ?, spayd_payload = ?,
+             printed_at = ?
+         WHERE id = ? AND customer_id = ?`,
+        [
+          updated.eet.status,
+          updated.eet.environment,
+          updated.eet.fik ?? null,
+          updated.eet.bkp ?? null,
+          updated.eet.pkp ?? null,
+          toMysqlDateTime(updated.eet.generatedOfflineAt),
+          toMysqlDateTime(updated.eet.sentAt),
+          updated.eet.attempts,
+          updated.eet.lastError ?? null,
+          updated.eet.xmlPayload ?? null,
+          updated.stornoedByReceiptNumber ?? null,
+          updated.qrPayload,
+          updated.spaydPayload ?? null,
+          toMysqlDateTime(updated.printedAt),
+          receiptId,
+          customerId,
+        ]
+      );
+
+      // Insert any newly added transmissions
+      const existingTxIds = new Set(current.eet.transmissions.map((t) => t.id));
+      for (const tx of updated.eet.transmissions) {
+        if (!existingTxIds.has(tx.id)) {
+          await conn.execute(
+            `INSERT INTO eet_transmissions (id, receipt_id, customer_id, attempted_at, environment, outcome, first_submission, fik, message)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              tx.id,
+              receiptId,
+              customerId,
+              toMysqlDateTime(tx.attemptedAt),
+              tx.environment,
+              tx.outcome,
+              tx.firstSubmission ? 1 : 0,
+              tx.fik ?? null,
+              tx.message.slice(0, 255),
+            ]
+          );
+        }
+      }
+
+      await conn.commit();
+      return updated;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async listAvailableMonths(customerId: string): Promise<string[]> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT DISTINCT sale_month FROM receipts WHERE customer_id = ? ORDER BY sale_month DESC',
+      [customerId]
+    );
+    const set = new Set<string>([new Date().toISOString().slice(0, 7)]);
+    for (const r of rows) set.add(String(r.sale_month));
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }
+
+  async listDaySummaries(
+    customerId: string,
+    month: string
+  ): Promise<{ days: DaySummary[]; pendingEetTotal: number }> {
+    const [pendingRows] = await this.pool.execute<RowDataPacket[]>(
+      "SELECT COUNT(*) AS cnt FROM receipts WHERE customer_id = ? AND eet_status = 'pending_offline'",
+      [customerId]
+    );
+    const pendingEetTotal = Number(pendingRows[0]?.cnt ?? 0);
+
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT
+        DATE_FORMAT(sale_date, '%Y-%m-%d') AS sale_date_str,
+        COUNT(*) AS receipt_count,
+        SUM(CASE WHEN is_storno = 1 THEN 1 ELSE 0 END) AS storno_count,
+        COALESCE(SUM(CASE WHEN is_summary_only = 0 THEN total_amount ELSE 0 END), 0) AS total_net,
+        COALESCE(SUM(CASE WHEN is_summary_only = 0 AND payment_method = 'cash' THEN total_amount ELSE 0 END), 0) AS cash_amt,
+        COALESCE(SUM(CASE WHEN is_summary_only = 0 AND payment_method = 'qr' THEN total_amount ELSE 0 END), 0) AS qr_amt,
+        COALESCE(SUM(CASE WHEN is_summary_only = 0 AND payment_method = 'card' THEN total_amount ELSE 0 END), 0) AS card_amt,
+        SUM(CASE WHEN eet_status = 'sent_immediate' THEN 1 ELSE 0 END) AS eet_immediate_count,
+        SUM(CASE WHEN eet_status = 'sent_delayed' THEN 1 ELSE 0 END) AS eet_delayed_count,
+        SUM(CASE WHEN eet_status = 'pending_offline' THEN 1 ELSE 0 END) AS eet_pending_count,
+        SUM(CASE WHEN eet_status = 'not_registered' THEN 1 ELSE 0 END) AS non_eet_count,
+        SUM(CASE WHEN is_summary_only = 1 THEN 1 ELSE 0 END) AS summary_only_count
+      FROM receipts
+      WHERE customer_id = ? AND sale_month = ?
+      GROUP BY sale_date
+      ORDER BY sale_date DESC`,
+      [customerId, month]
+    );
+
+    const days: DaySummary[] = rows.map((r) => ({
+      date: String(r.sale_date_str),
+      receiptCount: Number(r.receipt_count),
+      stornoCount: Number(r.storno_count),
+      totalNetAmount: Math.round(Number(r.total_net) * 100) / 100,
+      cashAmount: Math.round(Number(r.cash_amt) * 100) / 100,
+      qrAmount: Math.round(Number(r.qr_amt) * 100) / 100,
+      cardAmount: Math.round(Number(r.card_amt) * 100) / 100,
+      eetImmediateCount: Number(r.eet_immediate_count),
+      eetDelayedCount: Number(r.eet_delayed_count),
+      eetPendingCount: Number(r.eet_pending_count),
+      nonEetCount: Number(r.non_eet_count),
+      summaryOnlyCount: Number(r.summary_only_count),
+    }));
+
+    return { days, pendingEetTotal };
+  }
+
+  async listReceiptsByDate(params: {
+    customerId: string;
+    date: string;
+    limit: number;
+    offset: number;
+    eetFilter?: string;
+  }): Promise<{ items: ReceiptListItem[]; total: number; hasMore: boolean }> {
+    const hasFilter = Boolean(params.eetFilter && params.eetFilter !== 'all');
+    const filterSql = hasFilter ? 'AND r.eet_status = ?' : '';
+    const baseArgs: SqlParam[] = hasFilter
+      ? [params.customerId, params.date, params.eetFilter!]
+      : [params.customerId, params.date];
+
+    const [countRows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT COUNT(*) AS cnt FROM receipts r WHERE r.customer_id = ? AND r.sale_date = ? ${filterSql}`,
+      baseArgs
+    );
+    const total = Number(countRows[0]?.cnt ?? 0);
+
+    const limitInt = Math.max(1, Math.min(100, Math.floor(params.limit)));
+    const offsetInt = Math.max(0, Math.floor(params.offset));
+
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT
+        r.id, r.receipt_number, r.created_at, DATE_FORMAT(r.sale_date, '%Y-%m-%d') AS sale_date_str,
+        r.register_name, r.id_pokl, r.total_amount, r.is_summary_only, r.payment_method,
+        r.eet_requested, r.eet_status, r.eet_environment, r.eet_fik,
+        r.eet_generated_offline_at, r.eet_sent_at,
+        r.is_storno, r.storno_of_receipt_number, r.stornoed_by_receipt_no,
+        COALESCE(SUM(ri.quantity), 0) AS items_count,
+        GROUP_CONCAT(CONCAT(ri.quantity, '× ', ri.name) SEPARATOR ', ') AS items_preview
+      FROM receipts r
+      LEFT JOIN receipt_items ri ON ri.receipt_id = r.id
+      WHERE r.customer_id = ? AND r.sale_date = ? ${filterSql}
+      GROUP BY r.id
+      ORDER BY r.created_at DESC
+      LIMIT ? OFFSET ?`,
+      [...baseArgs, limitInt, offsetInt]
+    );
+
+    const items: ReceiptListItem[] = rows.map((r) => ({
+      id: String(r.id),
+      receiptNumber: String(r.receipt_number),
+      createdAt: toIso(r.created_at),
+      saleDate: String(r.sale_date_str),
+      registerName: String(r.register_name || r.id_pokl || ''),
+      totalAmount: r.total_amount === null ? null : Number(r.total_amount),
+      isSummaryOnly: Boolean(r.is_summary_only),
+      paymentMethod: r.payment_method as PaymentMethod,
+      eetRequested: Boolean(r.eet_requested),
+      eetStatus: r.eet_status as EetDeliveryStatus,
+      eetEnvironment: (r.eet_environment === 'production' ? 'production' : 'playground') as EetEnvironment,
+      eetFik: r.eet_fik ? String(r.eet_fik) : undefined,
+      eetGeneratedOfflineAt: toIsoNullable(r.eet_generated_offline_at),
+      eetSentAt: toIsoNullable(r.eet_sent_at),
+      isStorno: Boolean(r.is_storno),
+      stornoOfReceiptNumber: r.storno_of_receipt_number ? String(r.storno_of_receipt_number) : undefined,
+      stornoedByReceiptNumber: r.stornoed_by_receipt_no ? String(r.stornoed_by_receipt_no) : undefined,
+      itemsCount: Number(r.items_count || 0),
+      itemsPreview: String(r.items_preview || ''),
+    }));
+
+    return { items, total, hasMore: offsetInt + items.length < total };
+  }
+
+  async listPendingEetReceipts(customerId: string): Promise<ReceiptDetail[]> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      "SELECT * FROM receipts WHERE customer_id = ? AND eet_status = 'pending_offline' ORDER BY created_at ASC",
+      [customerId]
+    );
+    return this.hydrateReceiptRows(customerId, rows);
+  }
+
+  async listReceiptsForMonthRange(
+    customerId: string,
+    fromMonth: string,
+    toMonth: string
+  ): Promise<ReceiptDetail[]> {
+    const [start, end] = fromMonth <= toMonth ? [fromMonth, toMonth] : [toMonth, fromMonth];
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT * FROM receipts
+       WHERE customer_id = ? AND sale_month >= ? AND sale_month <= ?
+       ORDER BY created_at ASC`,
+      [customerId, start, end]
+    );
+    return this.hydrateReceiptRows(customerId, rows);
+  }
+}

@@ -1,0 +1,1031 @@
+import crypto from 'node:crypto';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import type {
+  CartItem,
+  CustomerProfile,
+  PaymentMethod,
+  ReceiptDetail,
+  VatRate,
+} from '../src/types.ts';
+import {
+  ACCESS_TOKEN_TTL_SECONDS,
+  REFRESH_TOKEN_TTL_SECONDS,
+  requireAuth,
+  signJwt,
+  verifyJwt,
+  verifyPassword,
+  type AuthenticatedRequest,
+} from './auth.ts';
+import type { RuntimeConfig } from './config.ts';
+import type { DataStore } from './dataStore.ts';
+import {
+  buildQrPayloadsServer,
+  calculateVatBreakdownServer,
+  processServerEetSubmission,
+} from './eetEngine.ts';
+import { generateAccountingExcelBuffer } from './excelExport.ts';
+
+function parseVatRate(val: unknown): VatRate | null {
+  const n = Number(val);
+  if (n === 0 || n === 12 || n === 21) return n;
+  return null;
+}
+
+function parsePaymentMethod(val: unknown): PaymentMethod {
+  if (val === 'qr' || val === 'card' || val === 'cash') return val;
+  return 'cash';
+}
+
+function isValidMonth(val: string): boolean {
+  return /^\d{4}-\d{2}$/.test(val);
+}
+
+function isValidDate(val: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(val);
+}
+
+type AsyncHandler = (req: AuthenticatedRequest, res: Response, next: NextFunction) => Promise<void>;
+
+function asyncRoute(fn: AsyncHandler) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    void fn(req as AuthenticatedRequest, res, next).catch(next);
+  };
+}
+
+export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '4mb' }));
+
+  // CORS for split FE / BE production deployment
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      const allowed =
+        config.corsOrigins.length === 0 ||
+        config.corsOrigins.includes('*') ||
+        config.corsOrigins.includes(origin);
+      if (allowed) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
+        res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+      }
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  async function issueSessionTokens(customer: CustomerProfile) {
+    const access = signJwt({
+      sub: customer.id,
+      email: customer.email,
+      type: 'access',
+      ttlSeconds: ACCESS_TOKEN_TTL_SECONDS,
+    });
+
+    const refresh = signJwt({
+      sub: customer.id,
+      email: customer.email,
+      type: 'refresh',
+      ttlSeconds: REFRESH_TOKEN_TTL_SECONDS,
+    });
+
+    await store.saveRefreshToken({
+      tokenId: refresh.payload.jti,
+      customerId: customer.id,
+      token: refresh.token,
+      expiresAt: new Date(refresh.payload.exp * 1000).toISOString(),
+    });
+
+    return {
+      accessToken: access.token,
+      refreshToken: refresh.token,
+      expiresAt: new Date(access.payload.exp * 1000).toISOString(),
+      customer,
+    };
+  }
+
+  // ---- Health Check ----
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      storage: store.backendName,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // ---- Public Auth Routes ----
+
+  app.post(
+    '/api/auth/login',
+    asyncRoute(async (req, res) => {
+      const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+      if (!email || !password) {
+        res.status(400).json({ error: 'Zadejte e-mail i heslo.' });
+        return;
+      }
+
+      const stored = await store.findCustomerByEmail(email);
+      if (!stored || !verifyPassword(password, stored.passwordHash)) {
+        res.status(401).json({ error: 'Neplatný e-mail nebo heslo.' });
+        return;
+      }
+
+      const profile = await store.getCustomerProfile(stored.id);
+      if (!profile) {
+        res.status(401).json({ error: 'Zákaznický účet nebyl nalezen.' });
+        return;
+      }
+      res.json(await issueSessionTokens(profile));
+    })
+  );
+
+  app.post(
+    '/api/auth/register',
+    asyncRoute(async (req, res) => {
+      const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const stallName = typeof req.body?.stallName === 'string' ? req.body.stallName.trim() : '';
+      const ownerName = typeof req.body?.ownerName === 'string' ? req.body.ownerName.trim() : '';
+      const street = typeof req.body?.street === 'string' ? req.body.street.trim() : '';
+      const houseNumber =
+        typeof req.body?.houseNumber === 'string' ? req.body.houseNumber.trim() : '';
+      const postalCode =
+        typeof req.body?.postalCode === 'string' ? req.body.postalCode.trim() : '';
+      const city = typeof req.body?.city === 'string' ? req.body.city.trim() : '';
+      const ico = typeof req.body?.ico === 'string' ? req.body.ico.trim() : '';
+      const dic = typeof req.body?.dic === 'string' ? req.body.dic.trim() : '';
+      const isVatPayer = Boolean(req.body?.isVatPayer);
+
+      if (!email || !email.includes('@') || email.length > 180) {
+        res.status(400).json({ error: 'Zadejte platný e-mail.' });
+        return;
+      }
+      if (password.length < 6) {
+        res.status(400).json({ error: 'Heslo musí mít alespoň 6 znaků.' });
+        return;
+      }
+      if (!stallName) {
+        res.status(400).json({ error: 'Zadejte název společnosti nebo provozovny.' });
+        return;
+      }
+      if (!ico) {
+        res.status(400).json({ error: 'Zadejte IČ společnosti.' });
+        return;
+      }
+      if (await store.findCustomerByEmail(email)) {
+        res.status(409).json({ error: 'Zákazník s tímto e-mailem již existuje.' });
+        return;
+      }
+
+      const profile = await store.createCustomer({
+        email,
+        password,
+        stallName,
+        ownerName,
+        street,
+        houseNumber,
+        postalCode,
+        city,
+        ico,
+        dic,
+        isVatPayer,
+      });
+      res.status(201).json(await issueSessionTokens(profile));
+    })
+  );
+
+  app.post(
+    '/api/auth/refresh',
+    asyncRoute(async (req, res) => {
+      const refreshToken =
+        typeof req.body?.refreshToken === 'string' ? req.body.refreshToken.trim() : '';
+      if (!refreshToken) {
+        res.status(400).json({ error: 'Chybí obnovovací token.' });
+        return;
+      }
+
+      const payload = verifyJwt(refreshToken, 'refresh');
+      if (!payload) {
+        res.status(401).json({ error: 'Obnovovací token je neplatný nebo vypršel.' });
+        return;
+      }
+
+      const consumed = await store.verifyAndConsumeRefreshToken(payload.jti, refreshToken);
+      if (!consumed) {
+        res.status(401).json({ error: 'Obnovovací token byl již použit nebo odvolán.' });
+        return;
+      }
+
+      const profile = await store.getCustomerProfile(payload.sub);
+      if (!profile) {
+        res.status(401).json({ error: 'Zákaznický účet nebyl nalezen.' });
+        return;
+      }
+
+      res.json(await issueSessionTokens(profile));
+    })
+  );
+
+  app.post(
+    '/api/auth/logout',
+    asyncRoute(async (req, res) => {
+      const refreshToken =
+        typeof req.body?.refreshToken === 'string' ? req.body.refreshToken.trim() : '';
+      if (refreshToken) {
+        const payload = verifyJwt(refreshToken, 'refresh');
+        if (payload) await store.revokeRefreshToken(payload.jti);
+      }
+      res.json({ ok: true });
+    })
+  );
+
+  // ---- Protected Customer & Settings Routes ----
+
+  app.get(
+    '/api/auth/me',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const profile = await store.getCustomerProfile(req.customerId!);
+      if (!profile) {
+        res.status(404).json({ error: 'Zákazník nenalezen.' });
+        return;
+      }
+      res.json({
+        customer: profile,
+        expiresAt: req.tokenExp ? new Date(req.tokenExp * 1000).toISOString() : null,
+      });
+    })
+  );
+
+  app.patch(
+    '/api/customer/settings',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const body = req.body ?? {};
+      const patch: Partial<Omit<CustomerProfile, 'id' | 'email' | 'createdAt'>> = {};
+
+      if (typeof body.stallName === 'string') patch.stallName = body.stallName.trim().slice(0, 160);
+      if (typeof body.ownerName === 'string') patch.ownerName = body.ownerName.trim().slice(0, 160);
+      if (typeof body.street === 'string') patch.street = body.street.trim().slice(0, 160);
+      if (typeof body.houseNumber === 'string')
+        patch.houseNumber = body.houseNumber.trim().slice(0, 32);
+      if (typeof body.postalCode === 'string')
+        patch.postalCode = body.postalCode.trim().slice(0, 16);
+      if (typeof body.city === 'string') patch.city = body.city.trim().slice(0, 120);
+      if (typeof body.ico === 'string') patch.ico = body.ico.trim().slice(0, 20);
+      if (typeof body.dic === 'string') patch.dic = body.dic.trim().slice(0, 24);
+      if (typeof body.isVatPayer === 'boolean') patch.isVatPayer = body.isVatPayer;
+      if (typeof body.eetEnabled === 'boolean') patch.eetEnabled = body.eetEnabled;
+      if (body.eetEnvironment === 'playground' || body.eetEnvironment === 'production') {
+        patch.eetEnvironment = body.eetEnvironment;
+      }
+      if (body.eetMode === 'regular' || body.eetMode === 'simplified') patch.eetMode = body.eetMode;
+      if (typeof body.eetCustomUrl === 'string')
+        patch.eetCustomUrl = body.eetCustomUrl.trim().slice(0, 512);
+      if (typeof body.simulateOffline === 'boolean') patch.simulateOffline = body.simulateOffline;
+      if (typeof body.activeRegisterId === 'string' || body.activeRegisterId === null) {
+        patch.activeRegisterId = body.activeRegisterId;
+      }
+      if (typeof body.iban === 'string') patch.iban = body.iban.trim().toUpperCase().slice(0, 40);
+      if (
+        body.receiptQrMode === 'eet' ||
+        body.receiptQrMode === 'spayd' ||
+        body.receiptQrMode === 'both'
+      ) {
+        patch.receiptQrMode = body.receiptQrMode;
+      }
+      if (typeof body.receiptFooter === 'string')
+        patch.receiptFooter = body.receiptFooter.slice(0, 255);
+      if (body.paperWidth === 58 || body.paperWidth === 80) patch.paperWidth = body.paperWidth;
+      if (
+        body.diacriticsMode === 'ascii' ||
+        body.diacriticsMode === 'cp852' ||
+        body.diacriticsMode === 'utf8'
+      ) {
+        patch.diacriticsMode = body.diacriticsMode;
+      }
+      if (typeof body.autoPrintOnSale === 'boolean') patch.autoPrintOnSale = body.autoPrintOnSale;
+
+      const updated = await store.updateCustomerProfile(req.customerId!, patch);
+      if (!updated) {
+        res.status(404).json({ error: 'Zákazník nenalezen.' });
+        return;
+      }
+      res.json({ customer: updated });
+    })
+  );
+
+  // ---- Multi-Register Management & EET Certificates ----
+
+  app.get(
+    '/api/registers',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const registers = await store.listRegisters(req.customerId!);
+      res.json({ registers });
+    })
+  );
+
+  app.post(
+    '/api/registers',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      const idProvoz = typeof req.body?.idProvoz === 'string' ? req.body.idProvoz.trim() : '11';
+      const idPokl = typeof req.body?.idPokl === 'string' ? req.body.idPokl.trim() : 'POKL-01';
+      const certificateFileName =
+        typeof req.body?.certificateFileName === 'string' ? req.body.certificateFileName : null;
+      const certificateBase64 =
+        typeof req.body?.certificateBase64 === 'string' ? req.body.certificateBase64 : null;
+      const certificatePassphrase =
+        typeof req.body?.certificatePassphrase === 'string' ? req.body.certificatePassphrase : '';
+
+      if (!name || name.length > 160) {
+        res.status(400).json({ error: 'Zadejte název pokladny.' });
+        return;
+      }
+      if (certificateBase64 && certificateBase64.length > 1_500_000) {
+        res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
+        return;
+      }
+
+      const register = await store.createRegister({
+        customerId: req.customerId!,
+        name,
+        idProvoz,
+        idPokl,
+        certificateFileName,
+        certificateBase64,
+        certificatePassphrase,
+      });
+      res.status(201).json({ register });
+    })
+  );
+
+  app.patch(
+    '/api/registers/:id',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const body = req.body ?? {};
+      if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 1_500_000) {
+        res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
+        return;
+      }
+
+      const updated = await store.updateRegister(req.customerId!, String(req.params.id), {
+        name: typeof body.name === 'string' ? body.name : undefined,
+        idProvoz: typeof body.idProvoz === 'string' ? body.idProvoz : undefined,
+        idPokl: typeof body.idPokl === 'string' ? body.idPokl : undefined,
+        active: typeof body.active === 'boolean' ? body.active : undefined,
+        certificateFileName:
+          typeof body.certificateFileName === 'string' ? body.certificateFileName : undefined,
+        certificateBase64:
+          typeof body.certificateBase64 === 'string' ? body.certificateBase64 : undefined,
+        certificatePassphrase:
+          typeof body.certificatePassphrase === 'string' ? body.certificatePassphrase : undefined,
+        removeCertificate: Boolean(body.removeCertificate),
+      });
+
+      if (!updated) {
+        res.status(404).json({ error: 'Pokladna nebyla nalezena.' });
+        return;
+      }
+      res.json({ register: updated });
+    })
+  );
+
+  app.delete(
+    '/api/registers/:id',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const ok = await store.deleteRegister(req.customerId!, String(req.params.id));
+      if (!ok) {
+        res.status(404).json({ error: 'Pokladna nebyla nalezena.' });
+        return;
+      }
+      res.json({ ok: true });
+    })
+  );
+
+  // ---- Lazy-Loaded Categories & Products ----
+
+  app.get(
+    '/api/categories',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const includeInactive = req.query.includeInactive === 'true';
+      res.json({ categories: await store.listCategories(req.customerId!, includeInactive) });
+    })
+  );
+
+  app.post(
+    '/api/categories',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      if (!name || name.length > 120) {
+        res.status(400).json({ error: 'Zadejte název kategorie (1–120 znaků).' });
+        return;
+      }
+      res.status(201).json({ category: await store.createCategory(req.customerId!, name) });
+    })
+  );
+
+  app.patch(
+    '/api/categories/:id',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const patch: { name?: string; active?: boolean; sortOrder?: number } = {};
+      if (typeof req.body?.name === 'string' && req.body.name.trim()) {
+        patch.name = req.body.name.trim().slice(0, 120);
+      }
+      if (typeof req.body?.active === 'boolean') patch.active = req.body.active;
+      if (typeof req.body?.sortOrder === 'number') patch.sortOrder = req.body.sortOrder;
+
+      const updated = await store.updateCategory(req.customerId!, String(req.params.id), patch);
+      if (!updated) {
+        res.status(404).json({ error: 'Kategorie nebyla nalezena.' });
+        return;
+      }
+      res.json({ category: updated });
+    })
+  );
+
+  app.delete(
+    '/api/categories/:id',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const ok = await store.deleteCategory(req.customerId!, String(req.params.id));
+      if (!ok) {
+        res.status(404).json({ error: 'Kategorie nebyla nalezena.' });
+        return;
+      }
+      res.json({ ok: true });
+    })
+  );
+
+  app.get(
+    '/api/categories/:id/products',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));
+      const offset = Math.max(0, Number(req.query.offset) || 0);
+      const includeInactive = req.query.includeInactive === 'true';
+
+      res.json(
+        await store.listProductsByCategory({
+          customerId: req.customerId!,
+          categoryId: String(req.params.id),
+          limit,
+          offset,
+          includeInactive,
+        })
+      );
+    })
+  );
+
+  app.post(
+    '/api/products',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const categoryId = typeof req.body?.categoryId === 'string' ? req.body.categoryId : '';
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      const vatRate = parseVatRate(req.body?.vatRate);
+
+      if (!categoryId || !name || name.length > 160) {
+        res.status(400).json({ error: 'Zadejte kategorii a název položky.' });
+        return;
+      }
+      if (vatRate === null) {
+        res.status(400).json({ error: 'Zvolte platnou daňovou sazbu (0 %, 12 % nebo 21 %).' });
+        return;
+      }
+
+      let defaultPrice: number | null = null;
+      if (
+        req.body?.defaultPrice !== null &&
+        req.body?.defaultPrice !== undefined &&
+        req.body?.defaultPrice !== ''
+      ) {
+        const n = Number(req.body.defaultPrice);
+        if (!Number.isFinite(n) || n < 0) {
+          res.status(400).json({ error: 'Výchozí cena musí být nezáporné číslo nebo prázdná.' });
+          return;
+        }
+        defaultPrice = Math.round(n * 100) / 100;
+      }
+
+      const product = await store.createProduct({
+        customerId: req.customerId!,
+        categoryId,
+        name,
+        defaultPrice,
+        vatRate,
+      });
+      if (!product) {
+        res.status(404).json({ error: 'Vybraná kategorie neexistuje.' });
+        return;
+      }
+      res.status(201).json({ product });
+    })
+  );
+
+  app.patch(
+    '/api/products/:id',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const patch: {
+        name?: string;
+        defaultPrice?: number | null;
+        vatRate?: VatRate;
+        categoryId?: string;
+        active?: boolean;
+      } = {};
+
+      if (typeof req.body?.name === 'string' && req.body.name.trim()) {
+        patch.name = req.body.name.trim().slice(0, 160);
+      }
+      if (req.body?.defaultPrice === null || req.body?.defaultPrice === '') {
+        patch.defaultPrice = null;
+      } else if (req.body?.defaultPrice !== undefined) {
+        const n = Number(req.body.defaultPrice);
+        if (!Number.isFinite(n) || n < 0) {
+          res.status(400).json({ error: 'Neplatná cena.' });
+          return;
+        }
+        patch.defaultPrice = Math.round(n * 100) / 100;
+      }
+      if (req.body?.vatRate !== undefined) {
+        const vr = parseVatRate(req.body.vatRate);
+        if (vr === null) {
+          res.status(400).json({ error: 'Neplatná sazba DPH.' });
+          return;
+        }
+        patch.vatRate = vr;
+      }
+      if (typeof req.body?.categoryId === 'string') patch.categoryId = req.body.categoryId;
+      if (typeof req.body?.active === 'boolean') patch.active = req.body.active;
+
+      const updated = await store.updateProduct(req.customerId!, String(req.params.id), patch);
+      if (!updated) {
+        res.status(404).json({ error: 'Položka nebyla nalezena.' });
+        return;
+      }
+      res.json({ product: updated });
+    })
+  );
+
+  app.delete(
+    '/api/products/:id',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const ok = await store.deleteProduct(req.customerId!, String(req.params.id));
+      if (!ok) {
+        res.status(404).json({ error: 'Položka nebyla nalezena.' });
+        return;
+      }
+      res.json({ ok: true });
+    })
+  );
+
+  // ---- Server-Side Checkout, EET & History ----
+
+  app.post(
+    '/api/receipts',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const customer = await store.getCustomerProfile(req.customerId!);
+      if (!customer) {
+        res.status(404).json({ error: 'Zákazník nenalezen.' });
+        return;
+      }
+
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (rawItems.length === 0) {
+        res.status(400).json({ error: 'Účtenka musí obsahovat alespoň jednu položku.' });
+        return;
+      }
+
+      const items: CartItem[] = [];
+      for (const raw of rawItems) {
+        const name = typeof raw?.name === 'string' ? raw.name.trim() : '';
+        const vatRate = parseVatRate(raw?.vatRate);
+        const quantity = Math.max(1, Math.min(999, Math.round(Number(raw?.quantity) || 1)));
+        if (!name || vatRate === null) {
+          res.status(400).json({ error: 'Každá položka musí mít název a platnou sazbu DPH.' });
+          return;
+        }
+        let unitPrice: number | null = null;
+        if (raw?.unitPrice !== null && raw?.unitPrice !== undefined && raw?.unitPrice !== '') {
+          const p = Number(raw.unitPrice);
+          if (!Number.isFinite(p) || p < 0) {
+            res.status(400).json({ error: 'Neplatná cena položky.' });
+            return;
+          }
+          unitPrice = Math.round(p * 100) / 100;
+        }
+
+        items.push({
+          lineId:
+            typeof raw?.lineId === 'string' ? raw.lineId : `ln-${crypto.randomUUID().slice(0, 8)}`,
+          productId: typeof raw?.productId === 'string' ? raw.productId : null,
+          categoryName:
+            typeof raw?.categoryName === 'string' ? raw.categoryName.slice(0, 120) : '',
+          name: name.slice(0, 160),
+          unitPrice,
+          quantity,
+          vatRate,
+        });
+      }
+
+      const hasAnyPrice = items.some((i) => i.unitPrice !== null);
+      const isSummaryOnly = !hasAnyPrice;
+      const totalAmount = isSummaryOnly
+        ? null
+        : Math.round(
+            items.reduce((sum, i) => sum + (i.unitPrice ?? 0) * i.quantity, 0) * 100
+          ) / 100;
+
+      const paymentMethod = parsePaymentMethod(req.body?.paymentMethod);
+      const eetRequested = Boolean(req.body?.eetRequested) && !isSummaryOnly;
+      const requestedRegId =
+        typeof req.body?.registerId === 'string' ? req.body.registerId : customer.activeRegisterId;
+      const register = await store.getRegisterForSale(customer.id, requestedRegId);
+
+      const cashReceived =
+        paymentMethod === 'cash' &&
+        totalAmount !== null &&
+        typeof req.body?.cashReceived === 'number' &&
+        Number.isFinite(req.body.cashReceived)
+          ? req.body.cashReceived
+          : undefined;
+
+      const receiptNumber = await store.nextReceiptNumber(customer.id);
+      const createdAt = new Date().toISOString();
+      const vatBreakdown = calculateVatBreakdownServer(items, customer.isVatPayer);
+
+      const eet = await processServerEetSubmission({
+        customer,
+        register,
+        receiptNumber,
+        createdAt,
+        totalAmount,
+        vatBreakdown,
+        eetRequested,
+        firstSubmission: true,
+      });
+
+      const { qrPayload, spaydPayload } = buildQrPayloadsServer({
+        customer,
+        idProvoz: register.idProvoz,
+        idPokl: register.idPokl,
+        receiptNumber,
+        createdAt,
+        totalAmount,
+        eet,
+      });
+
+      const receipt: ReceiptDetail = {
+        id: `rcp-${crypto.randomUUID().slice(0, 10)}`,
+        receiptNumber,
+        createdAt,
+        saleDate: createdAt.slice(0, 10),
+        saleMonth: createdAt.slice(0, 7),
+        registerId: register.id,
+        registerName: register.name,
+        idProvoz: register.idProvoz,
+        idPokl: register.idPokl,
+        items,
+        totalAmount,
+        isSummaryOnly,
+        paymentMethod,
+        cashReceived,
+        cashChange:
+          cashReceived !== undefined && totalAmount !== null
+            ? Math.max(0, Math.round((cashReceived - totalAmount) * 100) / 100)
+            : undefined,
+        isVatPayerSnapshot: customer.isVatPayer,
+        vatBreakdown,
+        eet,
+        isStorno: false,
+        qrPayload,
+        spaydPayload,
+      };
+
+      await store.insertReceipt(customer.id, receipt);
+      res.status(201).json({ receipt });
+    })
+  );
+
+  app.get(
+    '/api/admin/months',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      res.json({ months: await store.listAvailableMonths(req.customerId!) });
+    })
+  );
+
+  app.get(
+    '/api/admin/days',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const month =
+        typeof req.query.month === 'string' && isValidMonth(req.query.month)
+          ? req.query.month
+          : new Date().toISOString().slice(0, 7);
+
+      res.json({ month, ...(await store.listDaySummaries(req.customerId!, month)) });
+    })
+  );
+
+  app.get(
+    '/api/receipts',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const date =
+        typeof req.query.date === 'string' && isValidDate(req.query.date)
+          ? req.query.date
+          : new Date().toISOString().slice(0, 10);
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 15));
+      const offset = Math.max(0, Number(req.query.offset) || 0);
+      const eetFilter = typeof req.query.eetFilter === 'string' ? req.query.eetFilter : 'all';
+
+      res.json({
+        date,
+        ...(await store.listReceiptsByDate({
+          customerId: req.customerId!,
+          date,
+          limit,
+          offset,
+          eetFilter,
+        })),
+      });
+    })
+  );
+
+  app.get(
+    '/api/receipts/:id',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const receipt = await store.getReceiptDetail(req.customerId!, String(req.params.id));
+      if (!receipt) {
+        res.status(404).json({ error: 'Účtenka nebyla nalezena.' });
+        return;
+      }
+      res.json({ receipt });
+    })
+  );
+
+  app.post(
+    '/api/receipts/:id/resend-eet',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const customer = await store.getCustomerProfile(req.customerId!);
+      const existing = await store.getReceiptDetail(req.customerId!, String(req.params.id));
+      if (!customer || !existing) {
+        res.status(404).json({ error: 'Účtenka nebyla nalezena.' });
+        return;
+      }
+
+      const register = await store.getRegisterForSale(customer.id, existing.registerId);
+      const updatedEet = await processServerEetSubmission({
+        customer,
+        register,
+        receiptNumber: existing.receiptNumber,
+        createdAt: existing.createdAt,
+        totalAmount: existing.totalAmount,
+        vatBreakdown: existing.vatBreakdown,
+        eetRequested: true,
+        firstSubmission: false,
+        existingRecord: existing.eet,
+      });
+
+      const { qrPayload, spaydPayload } = buildQrPayloadsServer({
+        customer,
+        idProvoz: existing.idProvoz,
+        idPokl: existing.idPokl,
+        receiptNumber: existing.receiptNumber,
+        createdAt: existing.createdAt,
+        totalAmount: existing.totalAmount,
+        eet: updatedEet,
+      });
+
+      const saved = await store.updateReceipt(customer.id, existing.id, (curr) => ({
+        ...curr,
+        eet: updatedEet,
+        qrPayload,
+        spaydPayload,
+      }));
+
+      res.json({ receipt: saved });
+    })
+  );
+
+  app.post(
+    '/api/receipts/resend-all-eet',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const customer = await store.getCustomerProfile(req.customerId!);
+      if (!customer) {
+        res.status(404).json({ error: 'Zákazník nenalezen.' });
+        return;
+      }
+
+      const pending = await store.listPendingEetReceipts(customer.id);
+      let sentCount = 0;
+
+      for (const r of pending) {
+        const register = await store.getRegisterForSale(customer.id, r.registerId);
+        const updatedEet = await processServerEetSubmission({
+          customer,
+          register,
+          receiptNumber: r.receiptNumber,
+          createdAt: r.createdAt,
+          totalAmount: r.totalAmount,
+          vatBreakdown: r.vatBreakdown,
+          eetRequested: true,
+          firstSubmission: false,
+          existingRecord: r.eet,
+        });
+
+        if (updatedEet.status === 'sent_delayed' || updatedEet.status === 'sent_immediate') {
+          sentCount += 1;
+        }
+
+        const { qrPayload, spaydPayload } = buildQrPayloadsServer({
+          customer,
+          idProvoz: r.idProvoz,
+          idPokl: r.idPokl,
+          receiptNumber: r.receiptNumber,
+          createdAt: r.createdAt,
+          totalAmount: r.totalAmount,
+          eet: updatedEet,
+        });
+
+        await store.updateReceipt(customer.id, r.id, (curr) => ({
+          ...curr,
+          eet: updatedEet,
+          qrPayload,
+          spaydPayload,
+        }));
+      }
+
+      res.json({ totalPending: pending.length, sentCount });
+    })
+  );
+
+  app.post(
+    '/api/receipts/:id/storno',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const customer = await store.getCustomerProfile(req.customerId!);
+      const original = await store.getReceiptDetail(req.customerId!, String(req.params.id));
+      if (!customer || !original) {
+        res.status(404).json({ error: 'Účtenka nebyla nalezena.' });
+        return;
+      }
+      if (original.isStorno || original.stornoedByReceiptNumber) {
+        res.status(400).json({ error: 'Tuto účtenku již nelze stornovat.' });
+        return;
+      }
+
+      const register = await store.getRegisterForSale(customer.id, original.registerId);
+      const receiptNumber = await store.nextReceiptNumber(customer.id);
+      const createdAt = new Date().toISOString();
+      const negItems: CartItem[] = original.items.map((item) => ({
+        ...item,
+        unitPrice: item.unitPrice === null ? null : -Math.abs(item.unitPrice),
+      }));
+      const negTotal = original.totalAmount === null ? null : -Math.abs(original.totalAmount);
+      const vatBreakdown = calculateVatBreakdownServer(negItems, customer.isVatPayer);
+
+      const eet = await processServerEetSubmission({
+        customer,
+        register,
+        receiptNumber,
+        createdAt,
+        totalAmount: negTotal,
+        vatBreakdown,
+        eetRequested: original.eet.requested,
+        firstSubmission: true,
+      });
+
+      const { qrPayload } = buildQrPayloadsServer({
+        customer,
+        idProvoz: register.idProvoz,
+        idPokl: register.idPokl,
+        receiptNumber,
+        createdAt,
+        totalAmount: negTotal,
+        eet,
+      });
+
+      const stornoReceipt: ReceiptDetail = {
+        id: `rcp-storno-${crypto.randomUUID().slice(0, 8)}`,
+        receiptNumber,
+        createdAt,
+        saleDate: createdAt.slice(0, 10),
+        saleMonth: createdAt.slice(0, 7),
+        registerId: register.id,
+        registerName: register.name,
+        idProvoz: register.idProvoz,
+        idPokl: register.idPokl,
+        items: negItems,
+        totalAmount: negTotal,
+        isSummaryOnly: original.isSummaryOnly,
+        paymentMethod: original.paymentMethod,
+        isVatPayerSnapshot: customer.isVatPayer,
+        vatBreakdown,
+        eet,
+        isStorno: true,
+        stornoOfReceiptNumber: original.receiptNumber,
+        qrPayload,
+      };
+
+      await store.updateReceipt(customer.id, original.id, (curr) => ({
+        ...curr,
+        stornoedByReceiptNumber: receiptNumber,
+      }));
+      await store.insertReceipt(customer.id, stornoReceipt);
+
+      res.status(201).json({ receipt: stornoReceipt });
+    })
+  );
+
+  app.post(
+    '/api/receipts/:id/printed',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const updated = await store.updateReceipt(req.customerId!, String(req.params.id), (curr) => ({
+        ...curr,
+        printedAt: new Date().toISOString(),
+      }));
+      if (!updated) {
+        res.status(404).json({ error: 'Účtenka nebyla nalezena.' });
+        return;
+      }
+      res.json({ printedAt: updated.printedAt });
+    })
+  );
+
+  app.get(
+    '/api/admin/export-excel',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const customer = await store.getCustomerProfile(req.customerId!);
+      if (!customer) {
+        res.status(404).json({ error: 'Zákazník nenalezen.' });
+        return;
+      }
+
+      const defaultMonth = new Date().toISOString().slice(0, 7);
+      const fromMonth =
+        typeof req.query.fromMonth === 'string' && isValidMonth(req.query.fromMonth)
+          ? req.query.fromMonth
+          : defaultMonth;
+      const toMonth =
+        typeof req.query.toMonth === 'string' && isValidMonth(req.query.toMonth)
+          ? req.query.toMonth
+          : fromMonth;
+
+      const receipts = await store.listReceiptsForMonthRange(customer.id, fromMonth, toMonth);
+      const buffer = await generateAccountingExcelBuffer({
+        customer,
+        receipts,
+        fromMonth,
+        toMonth,
+      });
+
+      const fileName = `trhkasa-ucetnictvi-${fromMonth}${toMonth !== fromMonth ? `_${toMonth}` : ''}.xlsx`;
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.send(buffer);
+    })
+  );
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint nenalezen.' });
+  });
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('[TrhKasa API Error]', err instanceof Error ? err.message : err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Interní chyba serveru.' });
+    }
+  });
+
+  return app;
+}

@@ -1,0 +1,222 @@
+export type VatRate = 0 | 12 | 21;
+
+export type PaymentMethod = 'cash' | 'qr' | 'card';
+
+export type EetMode = 'regular' | 'simplified';
+
+export type EetEnvironment = 'playground' | 'production';
+
+export type ReceiptQrMode = 'eet' | 'spayd' | 'both';
+
+export type PaperWidth = 58 | 80;
+
+export type DiacriticsMode = 'ascii' | 'cp852' | 'utf8';
+
+export type EetDeliveryStatus =
+  | 'sent_immediate'
+  | 'sent_delayed'
+  | 'pending_offline'
+  | 'not_registered';
+
+export interface RegisterItem {
+  id: string;
+  name: string;
+  idProvoz: string;
+  idPokl: string;
+  hasCertificate: boolean;
+  certificateFileName: string | null;
+  certificateFingerprint: string | null;
+  certificateUploadedAt: string | null;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface CustomerProfile {
+  id: string;
+  email: string;
+  stallName: string; // Název společnosti / provozovny
+  ownerName: string;
+  street: string; // Ulice
+  houseNumber: string; // Číslo popisné (č.p. / pč)
+  postalCode: string; // PSČ
+  city: string; // Město
+  ico: string; // IČ
+  dic: string; // DIČ (volitelné)
+  isVatPayer: boolean;
+  eetEnabled: boolean;
+  eetEnvironment: EetEnvironment; // 'playground' (testovací) | 'production' (ostré)
+  eetMode: EetMode;
+  eetCustomUrl: string;
+  simulateOffline: boolean;
+  activeRegisterId: string | null;
+  iban: string;
+  receiptQrMode: ReceiptQrMode;
+  receiptFooter: string;
+  paperWidth: PaperWidth;
+  diacriticsMode: DiacriticsMode;
+  autoPrintOnSale: boolean;
+  createdAt: string;
+}
+
+export interface CategorySummary {
+  id: string;
+  name: string;
+  sortOrder: number;
+  active: boolean;
+  productCount: number;
+}
+
+export interface ProductItem {
+  id: string;
+  categoryId: string;
+  name: string;
+  defaultPrice: number | null; // Optional — can be typed or omitted at sale
+  vatRate: VatRate; // Primary required tax rate per product
+  sortOrder: number;
+  active: boolean;
+}
+
+export interface CartItem {
+  lineId: string;
+  productId: string | null;
+  categoryName: string;
+  name: string;
+  unitPrice: number | null; // Null when left empty for summary-only recording
+  quantity: number;
+  vatRate: VatRate;
+}
+
+export interface VatSummaryRow {
+  rate: VatRate;
+  base: number;
+  vat: number;
+  total: number;
+}
+
+export interface EetTransmissionLog {
+  id: string;
+  attemptedAt: string;
+  outcome: 'sent_immediate' | 'sent_delayed' | 'queued_offline' | 'failed';
+  firstSubmission: boolean;
+  environment: EetEnvironment;
+  fik?: string;
+  message: string;
+}
+
+export interface EetStructuredData {
+  dicPopl: string;
+  idProvoz: string;
+  idPokl: string;
+  poradCis: string;
+  datTrzby: string;
+  celkTrzba: string;
+  isVatPayer: boolean;
+  zaklNepodlDph?: string;
+  zaklDan1?: string;
+  dan1?: string;
+  zaklDan2?: string;
+  dan2?: string;
+  rezim: 0 | 1;
+  prvniZaslani: boolean;
+}
+
+export interface EetRecord {
+  requested: boolean;
+  status: EetDeliveryStatus;
+  environment: EetEnvironment;
+  mode: EetMode;
+  fik?: string;
+  bkp?: string;
+  pkp?: string;
+  generatedOfflineAt?: string;
+  sentAt?: string;
+  attempts: number;
+  lastError?: string;
+  structuredData?: EetStructuredData;
+  xmlPayload?: string;
+  transmissions: EetTransmissionLog[];
+}
+
+/** Lightweight receipt row for lazy-loaded daily lists (no full XML/items blob) */
+export interface ReceiptListItem {
+  id: string;
+  receiptNumber: string;
+  createdAt: string;
+  saleDate: string; // YYYY-MM-DD
+  registerName: string;
+  totalAmount: number | null;
+  isSummaryOnly: boolean;
+  paymentMethod: PaymentMethod;
+  eetRequested: boolean;
+  eetStatus: EetDeliveryStatus;
+  eetEnvironment: EetEnvironment;
+  eetFik?: string;
+  eetGeneratedOfflineAt?: string;
+  eetSentAt?: string;
+  isStorno: boolean;
+  stornoOfReceiptNumber?: string;
+  stornoedByReceiptNumber?: string;
+  itemsCount: number;
+  itemsPreview: string;
+}
+
+/** Full receipt fetched lazily only when user opens a receipt */
+export interface ReceiptDetail {
+  id: string;
+  receiptNumber: string;
+  createdAt: string;
+  saleDate: string;
+  saleMonth: string;
+  registerId: string | null;
+  registerName: string;
+  idProvoz: string;
+  idPokl: string;
+  items: CartItem[];
+  totalAmount: number | null;
+  isSummaryOnly: boolean;
+  paymentMethod: PaymentMethod;
+  cashReceived?: number;
+  cashChange?: number;
+  isVatPayerSnapshot: boolean;
+  vatBreakdown: VatSummaryRow[];
+  eet: EetRecord;
+  isStorno: boolean;
+  stornoOfReceiptNumber?: string;
+  stornoedByReceiptNumber?: string;
+  qrPayload: string;
+  spaydPayload?: string;
+  printedAt?: string;
+}
+
+export interface DaySummary {
+  date: string; // YYYY-MM-DD
+  receiptCount: number;
+  stornoCount: number;
+  totalNetAmount: number;
+  cashAmount: number;
+  qrAmount: number;
+  cardAmount: number;
+  eetImmediateCount: number;
+  eetDelayedCount: number;
+  eetPendingCount: number;
+  nonEetCount: number;
+  summaryOnlyCount: number;
+}
+
+export interface AuthSession {
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: string; // ISO timestamp (now + 24h)
+  customer: CustomerProfile;
+}
+
+export interface PrinterConnectionState {
+  status: 'disconnected' | 'connecting' | 'connected' | 'virtual' | 'error';
+  deviceName: string | null;
+  deviceId: string | null;
+  characteristicUuid: string | null;
+  lastError: string | null;
+  supported: boolean;
+}
+
+export type AppTab = 'pos' | 'admin' | 'catalog' | 'settings';

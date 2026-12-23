@@ -1,0 +1,223 @@
+import type {
+  CategorySummary,
+  CustomerProfile,
+  DaySummary,
+  ProductItem,
+  ReceiptDetail,
+  ReceiptListItem,
+  RegisterItem,
+  VatRate,
+} from '../src/types.ts';
+import { isMariaDbConfigured, type RuntimeConfig } from './config.ts';
+import { MariaDbRepository } from './mariadbRepository.ts';
+import { repository as localRepo } from './repository.ts';
+
+export interface StoredCustomerAuth {
+  id: string;
+  email: string;
+  passwordHash: string;
+}
+
+export interface DataStore {
+  readonly backendName: 'mariadb' | 'local-json';
+  findCustomerByEmail(email: string): Promise<StoredCustomerAuth | null>;
+  getCustomerProfile(id: string): Promise<CustomerProfile | null>;
+  createCustomer(params: {
+    email: string;
+    password: string;
+    stallName: string;
+    ownerName: string;
+    street: string;
+    houseNumber: string;
+    postalCode: string;
+    city: string;
+    ico: string;
+    dic: string;
+    isVatPayer: boolean;
+  }): Promise<CustomerProfile>;
+  updateCustomerProfile(
+    customerId: string,
+    patch: Partial<Omit<CustomerProfile, 'id' | 'email' | 'createdAt'>>
+  ): Promise<CustomerProfile | null>;
+
+  listRegisters(customerId: string): Promise<RegisterItem[]>;
+  getRegisterForSale(customerId: string, requestedRegisterId?: string | null): Promise<RegisterItem>;
+  createRegister(params: {
+    customerId: string;
+    name: string;
+    idProvoz: string;
+    idPokl: string;
+    certificateFileName?: string | null;
+    certificateBase64?: string | null;
+    certificatePassphrase?: string;
+  }): Promise<RegisterItem>;
+  updateRegister(
+    customerId: string,
+    registerId: string,
+    patch: {
+      name?: string;
+      idProvoz?: string;
+      idPokl?: string;
+      active?: boolean;
+      certificateFileName?: string | null;
+      certificateBase64?: string | null;
+      certificatePassphrase?: string;
+      removeCertificate?: boolean;
+    }
+  ): Promise<RegisterItem | null>;
+  deleteRegister(customerId: string, registerId: string): Promise<boolean>;
+
+  saveRefreshToken(params: {
+    tokenId: string;
+    customerId: string;
+    token: string;
+    expiresAt: string;
+  }): Promise<void>;
+  verifyAndConsumeRefreshToken(tokenId: string, token: string): Promise<boolean>;
+  revokeRefreshToken(tokenId: string): Promise<void>;
+
+  listCategories(customerId: string, includeInactive?: boolean): Promise<CategorySummary[]>;
+  createCategory(customerId: string, name: string): Promise<CategorySummary>;
+  updateCategory(
+    customerId: string,
+    categoryId: string,
+    patch: { name?: string; active?: boolean; sortOrder?: number }
+  ): Promise<CategorySummary | null>;
+  deleteCategory(customerId: string, categoryId: string): Promise<boolean>;
+
+  listProductsByCategory(params: {
+    customerId: string;
+    categoryId: string;
+    limit: number;
+    offset: number;
+    includeInactive?: boolean;
+  }): Promise<{ items: ProductItem[]; total: number; hasMore: boolean }>;
+  createProduct(params: {
+    customerId: string;
+    categoryId: string;
+    name: string;
+    defaultPrice: number | null;
+    vatRate: VatRate;
+  }): Promise<ProductItem | null>;
+  updateProduct(
+    customerId: string,
+    productId: string,
+    patch: {
+      name?: string;
+      defaultPrice?: number | null;
+      vatRate?: VatRate;
+      categoryId?: string;
+      active?: boolean;
+    }
+  ): Promise<ProductItem | null>;
+  deleteProduct(customerId: string, productId: string): Promise<boolean>;
+
+  nextReceiptNumber(customerId: string): Promise<string>;
+  insertReceipt(customerId: string, receipt: ReceiptDetail): Promise<ReceiptDetail>;
+  updateReceipt(
+    customerId: string,
+    receiptId: string,
+    updater: (r: ReceiptDetail) => ReceiptDetail
+  ): Promise<ReceiptDetail | null>;
+  getReceiptDetail(customerId: string, receiptId: string): Promise<ReceiptDetail | null>;
+  listAvailableMonths(customerId: string): Promise<string[]>;
+  listDaySummaries(
+    customerId: string,
+    month: string
+  ): Promise<{ days: DaySummary[]; pendingEetTotal: number }>;
+  listReceiptsByDate(params: {
+    customerId: string;
+    date: string;
+    limit: number;
+    offset: number;
+    eetFilter?: string;
+  }): Promise<{ items: ReceiptListItem[]; total: number; hasMore: boolean }>;
+  listPendingEetReceipts(customerId: string): Promise<ReceiptDetail[]>;
+  listReceiptsForMonthRange(
+    customerId: string,
+    fromMonth: string,
+    toMonth: string
+  ): Promise<ReceiptDetail[]>;
+}
+
+const localJsonStore: DataStore = {
+  backendName: 'local-json',
+  findCustomerByEmail: async (email) => {
+    const c = localRepo.findCustomerByEmail(email);
+    return c ? { id: c.id, email: c.email, passwordHash: c.passwordHash } : null;
+  },
+  getCustomerProfile: async (id) => localRepo.getCustomerProfile(id),
+  createCustomer: async (params) => localRepo.createCustomer(params),
+  updateCustomerProfile: async (customerId, patch) =>
+    localRepo.updateCustomerProfile(customerId, patch),
+
+  listRegisters: async (customerId) => localRepo.listRegisters(customerId),
+  getRegisterForSale: async (customerId, requestedRegisterId) =>
+    localRepo.getRegisterForSale(customerId, requestedRegisterId),
+  createRegister: async (params) => localRepo.createRegister(params),
+  updateRegister: async (customerId, registerId, patch) =>
+    localRepo.updateRegister(customerId, registerId, patch),
+  deleteRegister: async (customerId, registerId) =>
+    localRepo.deleteRegister(customerId, registerId),
+
+  saveRefreshToken: async (params) => localRepo.saveRefreshToken(params),
+  verifyAndConsumeRefreshToken: async (tokenId, token) =>
+    localRepo.verifyAndConsumeRefreshToken(tokenId, token),
+  revokeRefreshToken: async (tokenId) => localRepo.revokeRefreshToken(tokenId),
+
+  listCategories: async (customerId, includeInactive) =>
+    localRepo.listCategories(customerId, includeInactive),
+  createCategory: async (customerId, name) => localRepo.createCategory(customerId, name),
+  updateCategory: async (customerId, categoryId, patch) =>
+    localRepo.updateCategory(customerId, categoryId, patch),
+  deleteCategory: async (customerId, categoryId) => localRepo.deleteCategory(customerId, categoryId),
+
+  listProductsByCategory: async (params) => localRepo.listProductsByCategory(params),
+  createProduct: async (params) => localRepo.createProduct(params),
+  updateProduct: async (customerId, productId, patch) =>
+    localRepo.updateProduct(customerId, productId, patch),
+  deleteProduct: async (customerId, productId) => localRepo.deleteProduct(customerId, productId),
+
+  nextReceiptNumber: async (customerId) => localRepo.nextReceiptNumber(customerId),
+  insertReceipt: async (customerId, receipt) => localRepo.insertReceipt(customerId, receipt),
+  updateReceipt: async (customerId, receiptId, updater) =>
+    localRepo.updateReceipt(customerId, receiptId, updater),
+  getReceiptDetail: async (customerId, receiptId) =>
+    localRepo.getReceiptDetail(customerId, receiptId),
+  listAvailableMonths: async (customerId) => localRepo.listAvailableMonths(customerId),
+  listDaySummaries: async (customerId, month) => localRepo.listDaySummaries(customerId, month),
+  listReceiptsByDate: async (params) => localRepo.listReceiptsByDate(params),
+  listPendingEetReceipts: async (customerId) => localRepo.listPendingEetReceipts(customerId),
+  listReceiptsForMonthRange: async (customerId, fromMonth, toMonth) =>
+    localRepo.listReceiptsForMonthRange(customerId, fromMonth, toMonth),
+};
+
+export async function createDataStore(config: RuntimeConfig): Promise<DataStore> {
+  if (!isMariaDbConfigured(config)) {
+    console.log(
+      '[TrhKasa DB] DB_USER nebo DB_NAME není vyplněno — používám lokální úložiště (server/data/store.json).'
+    );
+    return localJsonStore;
+  }
+
+  try {
+    const maria = new MariaDbRepository(config);
+    await maria.init();
+    console.log(
+      `[TrhKasa DB] Připojeno k MariaDB (${config.dbHost}:${config.dbPort}/${config.dbName}).`
+    );
+    return maria;
+  } catch (err) {
+    if (config.isProd) {
+      throw new Error(
+        `Nepodařilo se připojit k MariaDB (${config.dbHost}:${config.dbPort}/${config.dbName}): ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+    console.warn(
+      `[TrhKasa DB] MariaDB není dostupná (${err instanceof Error ? err.message : 'chyba'}), v dev režimu přepínám na lokální úložiště.`
+    );
+    return localJsonStore;
+  }
+}

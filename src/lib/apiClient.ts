@@ -1,0 +1,402 @@
+import type {
+  AuthSession,
+  CartItem,
+  CategorySummary,
+  CustomerProfile,
+  DaySummary,
+  PaymentMethod,
+  ProductItem,
+  ReceiptDetail,
+  ReceiptListItem,
+  RegisterItem,
+  VatRate,
+} from '../types';
+
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+function apiUrl(path: string): string {
+  return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
+}
+
+class ApiClient {
+  private accessToken: string | null = null;
+  private refreshToken: string | null = null;
+  private expiresAt: string | null = null;
+  private onSessionChange:
+    | ((session: { expiresAt: string | null; customer?: CustomerProfile }) => void)
+    | null = null;
+  private onUnauthorized: (() => void) | null = null;
+  private refreshingPromise: Promise<boolean> | null = null;
+
+  configureCallbacks(opts: {
+    onSessionChange: (session: { expiresAt: string | null; customer?: CustomerProfile }) => void;
+    onUnauthorized: () => void;
+  }) {
+    this.onSessionChange = opts.onSessionChange;
+    this.onUnauthorized = opts.onUnauthorized;
+  }
+
+  setSession(session: AuthSession | null) {
+    if (!session) {
+      this.accessToken = null;
+      this.refreshToken = null;
+      this.expiresAt = null;
+      return;
+    }
+    this.accessToken = session.accessToken;
+    this.refreshToken = session.refreshToken;
+    this.expiresAt = session.expiresAt;
+  }
+
+  private isNearExpiry(): boolean {
+    if (!this.expiresAt) return false;
+    return new Date(this.expiresAt).getTime() - Date.now() < 5 * 60 * 1000;
+  }
+
+  async renewJwtSession(): Promise<AuthSession | null> {
+    if (!this.refreshToken) return null;
+    const res = await fetch(apiUrl('/api/auth/refresh'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: this.refreshToken }),
+    });
+    if (!res.ok) {
+      this.setSession(null);
+      this.onUnauthorized?.();
+      return null;
+    }
+    const session = (await res.json()) as AuthSession;
+    this.setSession(session);
+    this.onSessionChange?.({ expiresAt: session.expiresAt, customer: session.customer });
+    return session;
+  }
+
+  private async ensureFreshToken(): Promise<boolean> {
+    if (!this.accessToken) return false;
+    if (!this.isNearExpiry()) return true;
+    if (!this.refreshingPromise) {
+      this.refreshingPromise = this.renewJwtSession()
+        .then((s) => Boolean(s))
+        .finally(() => {
+          this.refreshingPromise = null;
+        });
+    }
+    return this.refreshingPromise;
+  }
+
+  private async request<T>(
+    url: string,
+    options: RequestInit = {},
+    allowRetry = true
+  ): Promise<T> {
+    await this.ensureFreshToken();
+
+    const headers = new Headers(options.headers);
+    if (!headers.has('Content-Type') && options.body) {
+      headers.set('Content-Type', 'application/json');
+    }
+    if (this.accessToken) {
+      headers.set('Authorization', `Bearer ${this.accessToken}`);
+    }
+
+    const res = await fetch(apiUrl(url), { ...options, headers });
+
+    if (res.status === 401 && allowRetry && this.refreshToken) {
+      const renewed = await this.renewJwtSession();
+      if (renewed) return this.request<T>(url, options, false);
+    }
+
+    if (!res.ok) {
+      let msg = `Chyba serveru (${res.status})`;
+      try {
+        const errBody = (await res.json()) as { error?: string };
+        if (errBody.error) msg = errBody.error;
+      } catch {
+        // ignore
+      }
+      if (res.status === 401) this.onUnauthorized?.();
+      throw new Error(msg);
+    }
+
+    return (await res.json()) as T;
+  }
+
+  // ---- Auth ----
+
+  async login(email: string, password: string): Promise<AuthSession> {
+    const res = await fetch(apiUrl('/api/auth/login'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    const data = (await res.json()) as AuthSession & { error?: string };
+    if (!res.ok) throw new Error(data.error || 'Přihlášení se nezdařilo.');
+    this.setSession(data);
+    return data;
+  }
+
+  async register(params: {
+    email: string;
+    password: string;
+    stallName: string;
+    ownerName: string;
+    street: string;
+    houseNumber: string;
+    postalCode: string;
+    city: string;
+    ico: string;
+    dic: string;
+    isVatPayer: boolean;
+  }): Promise<AuthSession> {
+    const res = await fetch(apiUrl('/api/auth/register'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = (await res.json()) as AuthSession & { error?: string };
+    if (!res.ok) throw new Error(data.error || 'Registrace se nezdařila.');
+    this.setSession(data);
+    return data;
+  }
+
+  async logout(): Promise<void> {
+    if (this.refreshToken) {
+      try {
+        await fetch(apiUrl('/api/auth/logout'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refreshToken: this.refreshToken }),
+        });
+      } catch {
+        // ignore
+      }
+    }
+    this.setSession(null);
+  }
+
+  async updateSettings(
+    partial: Partial<Omit<CustomerProfile, 'id' | 'email' | 'createdAt'>>
+  ): Promise<CustomerProfile> {
+    const res = await this.request<{ customer: CustomerProfile }>('/api/customer/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(partial),
+    });
+    return res.customer;
+  }
+
+  // ---- Registers (Pokladny & EET certifikáty) ----
+
+  async getRegisters(): Promise<RegisterItem[]> {
+    const res = await this.request<{ registers: RegisterItem[] }>('/api/registers');
+    return res.registers;
+  }
+
+  async createRegister(params: {
+    name: string;
+    idProvoz: string;
+    idPokl: string;
+    certificateFileName?: string | null;
+    certificateBase64?: string | null;
+    certificatePassphrase?: string;
+  }): Promise<RegisterItem> {
+    const res = await this.request<{ register: RegisterItem }>('/api/registers', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    return res.register;
+  }
+
+  async updateRegister(
+    id: string,
+    patch: {
+      name?: string;
+      idProvoz?: string;
+      idPokl?: string;
+      active?: boolean;
+      certificateFileName?: string | null;
+      certificateBase64?: string | null;
+      certificatePassphrase?: string;
+      removeCertificate?: boolean;
+    }
+  ): Promise<RegisterItem> {
+    const res = await this.request<{ register: RegisterItem }>(`/api/registers/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return res.register;
+  }
+
+  async deleteRegister(id: string): Promise<void> {
+    await this.request(`/api/registers/${id}`, { method: 'DELETE' });
+  }
+
+  // ---- Lazy-Loaded Categories & Products ----
+
+  async getCategories(includeInactive = false): Promise<CategorySummary[]> {
+    const res = await this.request<{ categories: CategorySummary[] }>(
+      `/api/categories?includeInactive=${includeInactive}`
+    );
+    return res.categories;
+  }
+
+  async createCategory(name: string): Promise<CategorySummary> {
+    const res = await this.request<{ category: CategorySummary }>('/api/categories', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    });
+    return res.category;
+  }
+
+  async updateCategory(
+    id: string,
+    patch: { name?: string; active?: boolean }
+  ): Promise<CategorySummary> {
+    const res = await this.request<{ category: CategorySummary }>(`/api/categories/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return res.category;
+  }
+
+  async deleteCategory(id: string): Promise<void> {
+    await this.request(`/api/categories/${id}`, { method: 'DELETE' });
+  }
+
+  async getProductsPage(params: {
+    categoryId: string;
+    limit?: number;
+    offset?: number;
+    includeInactive?: boolean;
+  }): Promise<{ items: ProductItem[]; total: number; hasMore: boolean }> {
+    const qs = new URLSearchParams({
+      limit: String(params.limit ?? 12),
+      offset: String(params.offset ?? 0),
+      includeInactive: String(Boolean(params.includeInactive)),
+    });
+    return this.request(`/api/categories/${params.categoryId}/products?${qs}`);
+  }
+
+  async createProduct(params: {
+    categoryId: string;
+    name: string;
+    defaultPrice: number | null;
+    vatRate: VatRate;
+  }): Promise<ProductItem> {
+    const res = await this.request<{ product: ProductItem }>('/api/products', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    return res.product;
+  }
+
+  async updateProduct(
+    id: string,
+    patch: {
+      name?: string;
+      defaultPrice?: number | null;
+      vatRate?: VatRate;
+      categoryId?: string;
+      active?: boolean;
+    }
+  ): Promise<ProductItem> {
+    const res = await this.request<{ product: ProductItem }>(`/api/products/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return res.product;
+  }
+
+  async deleteProduct(id: string): Promise<void> {
+    await this.request(`/api/products/${id}`, { method: 'DELETE' });
+  }
+
+  // ---- Receipts & Admin Lazy Loading ----
+
+  async createReceipt(params: {
+    items: CartItem[];
+    paymentMethod: PaymentMethod;
+    cashReceived?: number;
+    eetRequested: boolean;
+    registerId?: string | null;
+  }): Promise<ReceiptDetail> {
+    const res = await this.request<{ receipt: ReceiptDetail }>('/api/receipts', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    return res.receipt;
+  }
+
+  async getAvailableMonths(): Promise<string[]> {
+    const res = await this.request<{ months: string[] }>('/api/admin/months');
+    return res.months;
+  }
+
+  async getDaySummaries(month: string): Promise<{
+    month: string;
+    days: DaySummary[];
+    pendingEetTotal: number;
+  }> {
+    return this.request(`/api/admin/days?month=${encodeURIComponent(month)}`);
+  }
+
+  async getDayReceiptsPage(params: {
+    date: string;
+    limit?: number;
+    offset?: number;
+    eetFilter?: string;
+  }): Promise<{ date: string; items: ReceiptListItem[]; total: number; hasMore: boolean }> {
+    const qs = new URLSearchParams({
+      date: params.date,
+      limit: String(params.limit ?? 15),
+      offset: String(params.offset ?? 0),
+      eetFilter: params.eetFilter ?? 'all',
+    });
+    return this.request(`/api/receipts?${qs}`);
+  }
+
+  async getReceiptDetail(id: string): Promise<ReceiptDetail> {
+    const res = await this.request<{ receipt: ReceiptDetail }>(`/api/receipts/${id}`);
+    return res.receipt;
+  }
+
+  async resendEet(id: string): Promise<ReceiptDetail> {
+    const res = await this.request<{ receipt: ReceiptDetail }>(
+      `/api/receipts/${id}/resend-eet`,
+      { method: 'POST' }
+    );
+    return res.receipt;
+  }
+
+  async resendAllPendingEet(): Promise<{ totalPending: number; sentCount: number }> {
+    return this.request('/api/receipts/resend-all-eet', { method: 'POST' });
+  }
+
+  async stornoReceipt(id: string): Promise<ReceiptDetail> {
+    const res = await this.request<{ receipt: ReceiptDetail }>(`/api/receipts/${id}/storno`, {
+      method: 'POST',
+    });
+    return res.receipt;
+  }
+
+  async markReceiptPrinted(id: string): Promise<void> {
+    await this.request(`/api/receipts/${id}/printed`, { method: 'POST' });
+  }
+
+  async downloadAccountingExcel(fromMonth: string, toMonth: string): Promise<void> {
+    await this.ensureFreshToken();
+    const qs = new URLSearchParams({ fromMonth, toMonth });
+    const res = await fetch(apiUrl(`/api/admin/export-excel?${qs}`), {
+      headers: this.accessToken ? { Authorization: `Bearer ${this.accessToken}` } : {},
+    });
+    if (!res.ok) throw new Error('Stažení Excel souboru se nezdařilo.');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `trhkasa-ucetnictvi-${fromMonth}${toMonth !== fromMonth ? `_${toMonth}` : ''}.xlsx`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+}
+
+export const apiClient = new ApiClient();

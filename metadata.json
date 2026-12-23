@@ -1,0 +1,6 @@
+{
+  "name": "TrhKasa — Stánková pokladna",
+  "description": "Mobilní pokladna pro stánkový prodej s připojením k Bluetooth ESC/POS tiskárně, tiskem účtenek s QR kódem a evidencí tržeb EET.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
