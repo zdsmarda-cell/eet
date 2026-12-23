@@ -8,4 +8,5 @@ coverage/
 !.env.example
 server/data/
 deploy/
+logs/
 

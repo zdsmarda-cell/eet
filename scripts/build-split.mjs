@@ -94,6 +94,35 @@ CORS_ORIGIN=
   'utf8'
 );
 
+fs.writeFileSync(
+  path.join(beDir, 'ecosystem.config.cjs'),
+  `const path = require('node:path');
+
+module.exports = {
+  apps: [
+    {
+      name: 'trhkasa-be',
+      cwd: __dirname,
+      script: './server.mjs',
+      instances: 1,
+      exec_mode: 'fork',
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '512M',
+      env: {
+        NODE_ENV: 'production',
+      },
+      out_file: path.join(__dirname, 'logs', 'trhkasa-out.log'),
+      error_file: path.join(__dirname, 'logs', 'trhkasa-error.log'),
+      merge_logs: true,
+      time: true,
+    },
+  ],
+};
+`,
+  'utf8'
+);
+
 console.log('Hotovo! Produkční build rozdělen do 2 adresářů:');
 console.log(`  FE: ${feDir}`);
 console.log(`  BE: ${beDir}`);
