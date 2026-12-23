@@ -280,6 +280,7 @@ export default function App() {
       cashReceived?: number;
       eetRequested: boolean;
       registerId?: string | null;
+      variableSymbol?: string;
       printReceipt: boolean;
     }): Promise<boolean> => {
       if (!customer) return false;

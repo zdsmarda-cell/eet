@@ -57,6 +57,7 @@ export async function generateAccountingExcelBuffer(params: {
   const sheetSales = workbook.addWorksheet('Přehled tržeb');
   sheetSales.columns = [
     { header: 'Číslo účtenky', key: 'receiptNumber', width: 15 },
+    { header: 'Variabilní symbol', key: 'variableSymbol', width: 15 },
     { header: 'Pokladna', key: 'registerName', width: 20 },
     { header: 'Datum a čas vystavení', key: 'createdAt', width: 21 },
     { header: 'Typ dokladu', key: 'docType', width: 16 },
@@ -126,6 +127,7 @@ export async function generateAccountingExcelBuffer(params: {
 
     sheetSales.addRow({
       receiptNumber: r.receiptNumber,
+      variableSymbol: r.variableSymbol ?? '',
       registerName: r.registerName || r.idPokl,
       createdAt: formatCsDateTime(r.createdAt),
       docType: r.isStorno

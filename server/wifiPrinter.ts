@@ -176,6 +176,7 @@ export function buildServerReceiptEscPos(receipt: ReceiptDetail, customer: Custo
     align(0);
   }
   lr('Doklad:', receipt.receiptNumber);
+  if (receipt.variableSymbol) lr('Var. symbol:', receipt.variableSymbol);
   lr('Datum:', formatDateTimeCs(receipt.createdAt));
   if (receipt.registerName) lr('Pokladna:', receipt.registerName);
   lr('Provoz./Pokl:', `${receipt.idProvoz}/${receipt.idPokl}`);
@@ -242,6 +243,7 @@ export function buildServerReceiptEscPos(receipt: ReceiptDetail, customer: Custo
   if (showSpayd && receipt.spaydPayload) {
     align(1);
     line('QR Platba (SPAYD)');
+    if (receipt.variableSymbol) line(`VS: ${receipt.variableSymbol}`);
     push(...buildQrEscPosCommands(receipt.spaydPayload, qrSize));
   }
   if (showEet && receipt.qrPayload) {

@@ -1,4 +1,4 @@
-import { isValidCzechIban } from './spayd';
+import { isValidBankAccountOrIban } from './spayd';
 
 export type FieldErrors<T extends string = string> = Partial<Record<T, string>>;
 
@@ -65,13 +65,17 @@ export function validateOptionalUrl(value: string): string | null {
   }
 }
 
-export function validateOptionalIban(value: string): string | null {
+export function validateOptionalBankAccount(value: string): string | null {
   const clean = value.trim();
   if (!clean) return null;
-  if (!isValidCzechIban(clean)) {
-    return 'Zadejte platný český IBAN (24 znaků začínajících CZ).';
+  if (!isValidBankAccountOrIban(clean)) {
+    return 'Zadejte platné české číslo účtu (např. 19-2000145399/0800) nebo český IBAN (24 znaků začínajících CZ).';
   }
   return null;
+}
+
+export function validateOptionalIban(value: string): string | null {
+  return validateOptionalBankAccount(value);
 }
 
 export function validateOptionalPrice(value: string): string | null {

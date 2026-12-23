@@ -16,6 +16,11 @@ import {
   verifyPassword,
   type AuthenticatedRequest,
 } from './auth.ts';
+import {
+  isValidVariableSymbolForDate,
+  normalizeBankAccountInput,
+  toCzechIban,
+} from './bankAccount.ts';
 import type { RuntimeConfig } from './config.ts';
 import type { DataStore } from './dataStore.ts';
 import { parseRegisterCertificate } from './eetCrypto.ts';
@@ -50,6 +55,27 @@ function isValidMonth(val: string): boolean {
 
 function isValidDate(val: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(val);
+}
+
+function validateOptionalBankAccountServer(raw: unknown): { value?: string; error?: string } {
+  if (raw === undefined) return {};
+  if (typeof raw !== 'string') {
+    return { error: 'Neplatný formát čísla účtu.' };
+  }
+  const normalized = normalizeBankAccountInput(raw).slice(0, 64);
+  if (!normalized) return { value: '' };
+  if (!toCzechIban(normalized)) {
+    return {
+      error:
+        'Zadejte platné české číslo účtu (např. 19-2000145399/0800) nebo platný český IBAN (CZ + 22 číslic).',
+    };
+  }
+  return { value: normalized };
+}
+
+function isDuplicateKeyError(err: unknown): boolean {
+  const e = err as { code?: string; errno?: number } | null;
+  return e?.code === 'ER_DUP_ENTRY' || e?.errno === 1062;
 }
 
 type AsyncHandler = (req: AuthenticatedRequest, res: Response, next: NextFunction) => Promise<void>;
@@ -157,7 +183,9 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     if (typeof body.activeRegisterId === 'string' || body.activeRegisterId === null) {
       patch.activeRegisterId = body.activeRegisterId;
     }
-    if (typeof body.iban === 'string') patch.iban = body.iban.trim().toUpperCase().slice(0, 40);
+    if (typeof body.iban === 'string') {
+      patch.iban = normalizeBankAccountInput(body.iban).slice(0, 40);
+    }
     if (
       body.receiptQrMode === 'eet' ||
       body.receiptQrMode === 'spayd' ||
@@ -307,7 +335,13 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     '/api/customer/settings',
     requireAuth,
     asyncRoute(async (req, res) => {
-      const patch = extractCustomerSettingsPatch((req.body ?? {}) as Record<string, unknown>);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const ibanCheck = validateOptionalBankAccountServer(body.iban);
+      if (ibanCheck.error) {
+        res.status(400).json({ error: ibanCheck.error });
+        return;
+      }
+      const patch = extractCustomerSettingsPatch(body);
       const updated = await store.updateCustomerProfile(req.customerId!, patch);
       if (!updated) {
         res.status(404).json({ error: 'Zákazník nenalezen.' });
@@ -412,6 +446,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       }
 
       const body = (req.body ?? {}) as Record<string, unknown>;
+      const ibanCheck = validateOptionalBankAccountServer(body.iban);
+      if (ibanCheck.error) {
+        res.status(400).json({ error: ibanCheck.error });
+        return;
+      }
       const patch: Partial<Omit<CustomerProfile, 'id' | 'createdAt'>> & { password?: string } =
         extractCustomerSettingsPatch(body);
 
@@ -535,6 +574,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
       const idProvoz = typeof req.body?.idProvoz === 'string' ? req.body.idProvoz.trim() : '11';
       const idPokl = typeof req.body?.idPokl === 'string' ? req.body.idPokl.trim() : 'POKL-01';
+      const bankCheck = validateOptionalBankAccountServer(req.body?.bankAccount);
       const certificateFileName =
         typeof req.body?.certificateFileName === 'string' ? req.body.certificateFileName : null;
       const certificateBase64 =
@@ -544,6 +584,10 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
 
       if (!name || name.length > 160) {
         res.status(400).json({ error: 'Zadejte název pokladny.' });
+        return;
+      }
+      if (bankCheck.error) {
+        res.status(400).json({ error: bankCheck.error });
         return;
       }
       if (certificateBase64 && certificateBase64.length > 1_500_000) {
@@ -569,6 +613,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         name,
         idProvoz,
         idPokl,
+        bankAccount: bankCheck.value ?? '',
         certificateFileName,
         certificateBase64,
         certificatePassphrase,
@@ -585,6 +630,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const targetId = String(req.params.id);
       const registerId = String(req.params.registerId);
       const body = req.body ?? {};
+      const bankCheck = validateOptionalBankAccountServer(body.bankAccount);
+      if (bankCheck.error) {
+        res.status(400).json({ error: bankCheck.error });
+        return;
+      }
       if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 1_500_000) {
         res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
         return;
@@ -610,6 +660,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         name: typeof body.name === 'string' ? body.name : undefined,
         idProvoz: typeof body.idProvoz === 'string' ? body.idProvoz : undefined,
         idPokl: typeof body.idPokl === 'string' ? body.idPokl : undefined,
+        bankAccount: bankCheck.value,
         active: typeof body.active === 'boolean' ? body.active : undefined,
         certificateFileName:
           typeof body.certificateFileName === 'string' ? body.certificateFileName : undefined,
@@ -660,6 +711,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
       const idProvoz = typeof req.body?.idProvoz === 'string' ? req.body.idProvoz.trim() : '11';
       const idPokl = typeof req.body?.idPokl === 'string' ? req.body.idPokl.trim() : 'POKL-01';
+      const bankCheck = validateOptionalBankAccountServer(req.body?.bankAccount);
       const certificateFileName =
         typeof req.body?.certificateFileName === 'string' ? req.body.certificateFileName : null;
       const certificateBase64 =
@@ -669,6 +721,10 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
 
       if (!name || name.length > 160) {
         res.status(400).json({ error: 'Zadejte název pokladny.' });
+        return;
+      }
+      if (bankCheck.error) {
+        res.status(400).json({ error: bankCheck.error });
         return;
       }
       if (certificateBase64 && certificateBase64.length > 1_500_000) {
@@ -694,6 +750,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         name,
         idProvoz,
         idPokl,
+        bankAccount: bankCheck.value ?? '',
         certificateFileName,
         certificateBase64,
         certificatePassphrase,
@@ -707,6 +764,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     requireAuth,
     asyncRoute(async (req, res) => {
       const body = req.body ?? {};
+      const bankCheck = validateOptionalBankAccountServer(body.bankAccount);
+      if (bankCheck.error) {
+        res.status(400).json({ error: bankCheck.error });
+        return;
+      }
       if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 1_500_000) {
         res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
         return;
@@ -732,6 +794,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         name: typeof body.name === 'string' ? body.name : undefined,
         idProvoz: typeof body.idProvoz === 'string' ? body.idProvoz : undefined,
         idPokl: typeof body.idPokl === 'string' ? body.idPokl : undefined,
+        bankAccount: bankCheck.value,
         active: typeof body.active === 'boolean' ? body.active : undefined,
         certificateFileName:
           typeof body.certificateFileName === 'string' ? body.certificateFileName : undefined,
@@ -970,6 +1033,27 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
   // ---- Server-Side Checkout, EET & History ----
 
   app.post(
+    '/api/receipts/next-vs',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      try {
+        const variableSymbol = await store.generateUniqueVariableSymbol(
+          req.customerId!,
+          new Date().toISOString()
+        );
+        res.json({ variableSymbol });
+      } catch (err) {
+        res.status(409).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Nepodařilo se vygenerovat unikátní variabilní symbol.',
+        });
+      }
+    })
+  );
+
+  app.post(
     '/api/receipts',
     requireAuth,
     asyncRoute(async (req, res) => {
@@ -1043,6 +1127,29 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const createdAt = new Date().toISOString();
       const vatBreakdown = calculateVatBreakdownServer(items, customer.isVatPayer);
 
+      const requestedVs =
+        typeof req.body?.variableSymbol === 'string' ? req.body.variableSymbol.trim() : '';
+      let variableSymbol: string;
+      try {
+        if (
+          requestedVs &&
+          isValidVariableSymbolForDate(requestedVs, createdAt) &&
+          !(await store.isVariableSymbolUsed(customer.id, requestedVs))
+        ) {
+          variableSymbol = requestedVs;
+        } else {
+          variableSymbol = await store.generateUniqueVariableSymbol(customer.id, createdAt);
+        }
+      } catch (err) {
+        res.status(409).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Nepodařilo se vygenerovat unikátní variabilní symbol.',
+        });
+        return;
+      }
+
       const certificateSecret = await store.getRegisterCertificateSecret(customer.id, register.id);
 
       const eet = await processServerEetSubmission({
@@ -1057,45 +1164,62 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         firstSubmission: true,
       });
 
-      const { qrPayload, spaydPayload } = buildQrPayloadsServer({
-        customer,
-        idProvoz: register.idProvoz,
-        idPokl: register.idPokl,
-        receiptNumber,
-        createdAt,
-        totalAmount,
-        eet,
-      });
+      let savedReceipt: ReceiptDetail | null = null;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const { qrPayload, spaydPayload } = buildQrPayloadsServer({
+          customer,
+          bankAccount: register.bankAccount,
+          variableSymbol,
+          idProvoz: register.idProvoz,
+          idPokl: register.idPokl,
+          receiptNumber,
+          createdAt,
+          totalAmount,
+          eet,
+        });
 
-      const receipt: ReceiptDetail = {
-        id: `rcp-${crypto.randomUUID().slice(0, 10)}`,
-        receiptNumber,
-        createdAt,
-        saleDate: createdAt.slice(0, 10),
-        saleMonth: createdAt.slice(0, 7),
-        registerId: register.id,
-        registerName: register.name,
-        idProvoz: register.idProvoz,
-        idPokl: register.idPokl,
-        items,
-        totalAmount,
-        isSummaryOnly,
-        paymentMethod,
-        cashReceived,
-        cashChange:
-          cashReceived !== undefined && totalAmount !== null
-            ? Math.max(0, Math.round((cashReceived - totalAmount) * 100) / 100)
-            : undefined,
-        isVatPayerSnapshot: customer.isVatPayer,
-        vatBreakdown,
-        eet,
-        isStorno: false,
-        qrPayload,
-        spaydPayload,
-      };
+        const receipt: ReceiptDetail = {
+          id: `rcp-${crypto.randomUUID().slice(0, 10)}`,
+          receiptNumber,
+          variableSymbol,
+          createdAt,
+          saleDate: createdAt.slice(0, 10),
+          saleMonth: createdAt.slice(0, 7),
+          registerId: register.id,
+          registerName: register.name,
+          idProvoz: register.idProvoz,
+          idPokl: register.idPokl,
+          items,
+          totalAmount,
+          isSummaryOnly,
+          paymentMethod,
+          cashReceived,
+          cashChange:
+            cashReceived !== undefined && totalAmount !== null
+              ? Math.max(0, Math.round((cashReceived - totalAmount) * 100) / 100)
+              : undefined,
+          isVatPayerSnapshot: customer.isVatPayer,
+          vatBreakdown,
+          eet,
+          isStorno: false,
+          qrPayload,
+          spaydPayload,
+        };
 
-      await store.insertReceipt(customer.id, receipt);
-      res.status(201).json({ receipt });
+        try {
+          await store.insertReceipt(customer.id, receipt);
+          savedReceipt = receipt;
+          break;
+        } catch (err) {
+          if (isDuplicateKeyError(err) && attempt < 4) {
+            variableSymbol = await store.generateUniqueVariableSymbol(customer.id, createdAt);
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      res.status(201).json({ receipt: savedReceipt });
     })
   );
 
@@ -1205,6 +1329,8 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
 
       const { qrPayload, spaydPayload } = buildQrPayloadsServer({
         customer,
+        bankAccount: register.bankAccount,
+        variableSymbol: existing.variableSymbol,
         idProvoz: existing.idProvoz,
         idPokl: existing.idPokl,
         receiptNumber: existing.receiptNumber,
@@ -1259,6 +1385,8 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
 
         const { qrPayload, spaydPayload } = buildQrPayloadsServer({
           customer,
+          bankAccount: register.bankAccount,
+          variableSymbol: r.variableSymbol,
           idProvoz: r.idProvoz,
           idPokl: r.idPokl,
           receiptNumber: r.receiptNumber,
@@ -1318,8 +1446,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         firstSubmission: true,
       });
 
+      let variableSymbol = await store.generateUniqueVariableSymbol(customer.id, createdAt);
       const { qrPayload } = buildQrPayloadsServer({
         customer,
+        bankAccount: register.bankAccount,
+        variableSymbol,
         idProvoz: register.idProvoz,
         idPokl: register.idPokl,
         receiptNumber,
@@ -1328,33 +1459,47 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         eet,
       });
 
-      const stornoReceipt: ReceiptDetail = {
-        id: `rcp-storno-${crypto.randomUUID().slice(0, 8)}`,
-        receiptNumber,
-        createdAt,
-        saleDate: createdAt.slice(0, 10),
-        saleMonth: createdAt.slice(0, 7),
-        registerId: register.id,
-        registerName: register.name,
-        idProvoz: register.idProvoz,
-        idPokl: register.idPokl,
-        items: negItems,
-        totalAmount: negTotal,
-        isSummaryOnly: original.isSummaryOnly,
-        paymentMethod: original.paymentMethod,
-        isVatPayerSnapshot: customer.isVatPayer,
-        vatBreakdown,
-        eet,
-        isStorno: true,
-        stornoOfReceiptNumber: original.receiptNumber,
-        qrPayload,
-      };
+      let stornoReceipt: ReceiptDetail | null = null;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const candidate: ReceiptDetail = {
+          id: `rcp-storno-${crypto.randomUUID().slice(0, 8)}`,
+          receiptNumber,
+          variableSymbol,
+          createdAt,
+          saleDate: createdAt.slice(0, 10),
+          saleMonth: createdAt.slice(0, 7),
+          registerId: register.id,
+          registerName: register.name,
+          idProvoz: register.idProvoz,
+          idPokl: register.idPokl,
+          items: negItems,
+          totalAmount: negTotal,
+          isSummaryOnly: original.isSummaryOnly,
+          paymentMethod: original.paymentMethod,
+          isVatPayerSnapshot: customer.isVatPayer,
+          vatBreakdown,
+          eet,
+          isStorno: true,
+          stornoOfReceiptNumber: original.receiptNumber,
+          qrPayload,
+        };
+        try {
+          await store.insertReceipt(customer.id, candidate);
+          stornoReceipt = candidate;
+          break;
+        } catch (err) {
+          if (isDuplicateKeyError(err) && attempt < 4) {
+            variableSymbol = await store.generateUniqueVariableSymbol(customer.id, createdAt);
+            continue;
+          }
+          throw err;
+        }
+      }
 
       await store.updateReceipt(customer.id, original.id, (curr) => ({
         ...curr,
         stornoedByReceiptNumber: receiptNumber,
       }));
-      await store.insertReceipt(customer.id, stornoReceipt);
 
       res.status(201).json({ receipt: stornoReceipt });
     })

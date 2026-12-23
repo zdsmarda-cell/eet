@@ -149,6 +149,7 @@ export function buildReceiptEscPos(receipt: ReceiptDetail, customer: CustomerPro
   }
 
   b.row('Uctenka:', receipt.receiptNumber);
+  if (receipt.variableSymbol) b.row('Var. symbol:', receipt.variableSymbol);
   b.row('Datum:', formatDateTimeCs(receipt.createdAt));
   b.row('Pokladna:', receipt.registerName || receipt.idPokl);
   b.row('Provozovna / Pokl:', `${receipt.idProvoz} / ${receipt.idPokl}`);
@@ -211,13 +212,16 @@ export function buildReceiptEscPos(receipt: ReceiptDetail, customer: CustomerPro
   b.divider('-');
   if (receipt.paymentMethod === 'qr' && receipt.spaydPayload) {
     b.align('center').line('QR PLATBA');
+    if (receipt.variableSymbol) b.align('center').line(`VS: ${receipt.variableSymbol}`);
     b.qrCode(receipt.spaydPayload, 5);
   } else if (customer.receiptQrMode === 'spayd' && receipt.spaydPayload) {
     b.align('center').line('QR PLATBA');
+    if (receipt.variableSymbol) b.align('center').line(`VS: ${receipt.variableSymbol}`);
     b.qrCode(receipt.spaydPayload, 5);
   } else if (customer.receiptQrMode === 'both') {
     if (receipt.spaydPayload) {
       b.align('center').line('QR PLATBA');
+      if (receipt.variableSymbol) b.align('center').line(`VS: ${receipt.variableSymbol}`);
       b.qrCode(receipt.spaydPayload, 4);
     }
     b.align('center').line('OVEROVACI QR KOD');
@@ -510,6 +514,9 @@ async function printReceiptViaBrowserWifi(
     }
 
     appendRow(doc, root, 'Účtenka:', receipt.receiptNumber);
+    if (receipt.variableSymbol) {
+      appendRow(doc, root, 'Var. symbol:', receipt.variableSymbol);
+    }
     appendRow(doc, root, 'Datum:', formatDateTimeCs(receipt.createdAt));
     appendRow(doc, root, 'Pokladna:', receipt.registerName || receipt.idPokl);
     appendRow(doc, root, 'Provoz / Pokl:', `${receipt.idProvoz} / ${receipt.idPokl}`);
@@ -587,10 +594,17 @@ async function printReceiptViaBrowserWifi(
       const label = doc.createElement('div');
       label.className = 'bold';
       label.textContent = 'QR PLATBA (SPAYD)';
+      box.append(label);
+      if (receipt.variableSymbol) {
+        const vsEl = doc.createElement('div');
+        vsEl.className = 'muted';
+        vsEl.textContent = `VS: ${receipt.variableSymbol}`;
+        box.append(vsEl);
+      }
       const img = doc.createElement('img');
       img.src = spaydUrl;
       img.alt = 'QR platba';
-      box.append(label, img);
+      box.append(img);
       root.append(box);
     }
 

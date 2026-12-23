@@ -10,6 +10,7 @@ import type {
   VatRate,
   VatSummaryRow,
 } from '../src/types.ts';
+import { toCzechIban } from './bankAccount.ts';
 import {
   buildSignedEetV4SoapEnvelope,
   formatEetDateTime,
@@ -475,17 +476,6 @@ export async function processServerEetSubmission(params: {
   const customUrl = customer.eetCustomUrl.trim();
   const targetEndpoint = customUrl || EET_ENDPOINTS[env];
 
-  if (!eetRequested || !customer.eetEnabled || totalAmount === null) {
-    return {
-      requested: false,
-      status: 'not_registered',
-      environment: env,
-      mode: customer.eetMode,
-      attempts: 0,
-      transmissions: [],
-    };
-  }
-
   const eicCheck = resolveEicPopl(customer);
   const idJedCheck = resolveIdJednotky(register.idProvoz);
   const eicPopl = eicCheck.value || customer.dic.trim() || `CZ${customer.ico.trim() || '00000000'}`;
@@ -494,6 +484,7 @@ export async function processServerEetSubmission(params: {
   const poradCis = sanitizeEetString(receiptNumber, 25, '0001');
   const datTrzby = formatEetDateTime(createdAt);
   const datOdesl = formatEetDateTime(nowIso);
+  const uuidZpravy = crypto.randomUUID();
 
   const structuredData = buildStructuredData({
     customer,
@@ -502,10 +493,108 @@ export async function processServerEetSubmission(params: {
     idPokl,
     poradCis,
     datTrzby,
-    totalAmount,
+    totalAmount: totalAmount ?? 0,
     vatBreakdown,
     firstSubmission,
   });
+
+  const buildEetJsonPayload = (meta: {
+    sentToEet: boolean;
+    signed: boolean;
+    certificateSubject?: string;
+    bkp?: string;
+    pkp?: string;
+    note?: string;
+    response?: {
+      httpStatus?: number;
+      ok: boolean;
+      pok?: string;
+      datPrij?: string;
+      errorCode?: number;
+      errorMessage?: string;
+      warnings?: Array<{ code: number; message: string }>;
+    };
+  }): string =>
+    JSON.stringify(
+      {
+        schema: 'http://fs.gov.cz/eet/schema/v4',
+        soapAction: EET_SOAP_ACTION,
+        endpoint: targetEndpoint,
+        environment: env,
+        mode: customer.eetMode,
+        sentToEet: meta.sentToEet,
+        signed: meta.signed,
+        ...(meta.certificateSubject ? { certificateSubject: meta.certificateSubject } : {}),
+        ...(meta.note ? { note: meta.note } : {}),
+        Hlavicka: {
+          uuid_zpravy: uuidZpravy,
+          dat_odesl: datOdesl,
+          prvni_zaslani: firstSubmission,
+          overeni: false,
+        },
+        Data: {
+          eic_popl: eicPopl,
+          id_jednotky: idJednotky,
+          id_pokl: idPokl,
+          porad_cis: poradCis,
+          dat_trzby: datTrzby,
+          celk_trzba: totalAmount !== null ? totalAmount.toFixed(2) : null,
+        },
+        vatContext: {
+          isVatPayer: customer.isVatPayer,
+          breakdown: vatBreakdown,
+          ...(structuredData.zaklDan1 !== undefined ? { zaklDan1: structuredData.zaklDan1 } : {}),
+          ...(structuredData.dan1 !== undefined ? { dan1: structuredData.dan1 } : {}),
+          ...(structuredData.zaklDan2 !== undefined ? { zaklDan2: structuredData.zaklDan2 } : {}),
+          ...(structuredData.dan2 !== undefined ? { dan2: structuredData.dan2 } : {}),
+          ...(structuredData.zaklNepodlDph !== undefined
+            ? { zaklNepodlDph: structuredData.zaklNepodlDph }
+            : {}),
+        },
+        ...(meta.bkp ? { bkp: meta.bkp } : {}),
+        ...(meta.pkp ? { pkp: meta.pkp } : {}),
+        ...(meta.response ? { response: meta.response } : {}),
+      },
+      null,
+      2
+    );
+
+  const unsignedPreviewXml = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<!-- EET v4.1 (${env === 'production' ? 'OSTRÉ' : 'PLAYGROUND'}): ${targetEndpoint} -->`,
+    `<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:eet="http://fs.gov.cz/eet/schema/v4">`,
+    `  <soapenv:Body>`,
+    `    <eet:Trzba>`,
+    `      <eet:Hlavicka uuid_zpravy="${uuidZpravy}" dat_odesl="${datOdesl}" prvni_zaslani="${firstSubmission ? 'true' : 'false'}" overeni="false"/>`,
+    `      <eet:Data eic_popl="${eicPopl}" id_jednotky="${idJednotky}" id_pokl="${idPokl}" porad_cis="${poradCis}" dat_trzby="${datTrzby}" celk_trzba="${totalAmount !== null ? totalAmount.toFixed(2) : '0.00'}"/>`,
+    `    </eet:Trzba>`,
+    `  </soapenv:Body>`,
+    `</soapenv:Envelope>`,
+  ].join('\n');
+
+  if (!eetRequested || !customer.eetEnabled || totalAmount === null) {
+    const reason =
+      totalAmount === null
+        ? 'Sumární záznam bez ceny — nebylo odesláno do EET (uložen náhled struktury).'
+        : !customer.eetEnabled
+          ? 'EET je vypnuto v nastavení — nebylo odesláno do EET (uložen náhled struktury).'
+          : 'Doklad uložen bez EET — nebylo odesláno do Finanční správy (uložen náhled struktury).';
+    return {
+      requested: false,
+      status: 'not_registered',
+      environment: env,
+      mode: customer.eetMode,
+      attempts: 0,
+      structuredData,
+      xmlPayload: `<!-- ${reason} -->\n${unsignedPreviewXml}`,
+      jsonPayload: buildEetJsonPayload({
+        sentToEet: false,
+        signed: false,
+        note: reason,
+      }),
+      transmissions: [],
+    };
+  }
 
   const attempts = (existingRecord?.attempts ?? 0) + 1;
   const prevLogs: EetTransmissionLog[] = existingRecord?.transmissions ?? [];
@@ -539,18 +628,12 @@ export async function processServerEetSubmission(params: {
   const pkp = existingRecord?.pkp ?? auditCodes.pkp;
   const bkp = existingRecord?.bkp ?? auditCodes.bkp;
 
-  const unsignedPreviewXml = [
-    `<!-- EET v4.1 (${env === 'production' ? 'OSTRÉ' : 'PLAYGROUND'}): ${targetEndpoint} -->`,
-    `<Trzba xmlns="http://fs.gov.cz/eet/schema/v4">`,
-    `  <Hlavicka uuid_zpravy="${crypto.randomUUID()}" dat_odesl="${datOdesl}" prvni_zaslani="${firstSubmission ? 'true' : 'false'}" overeni="false" />`,
-    `  <Data eic_popl="${eicPopl}" id_jednotky="${idJednotky}" id_pokl="${idPokl}" porad_cis="${poradCis}" dat_trzby="${datTrzby}" celk_trzba="${structuredData.celkTrzba}" />`,
-    `</Trzba>`,
-  ].join('\n');
-
   const queueOffline = (
     outcome: 'queued_offline' | 'failed',
     errMsg: string,
-    xmlPayload: string
+    xmlPayload: string,
+    jsonPayload: string,
+    responseXml?: string
   ): EetRecord => {
     const logEntry: EetTransmissionLog = {
       id: `tx-${crypto.randomUUID().slice(0, 8)}`,
@@ -572,16 +655,21 @@ export async function processServerEetSubmission(params: {
       lastError: errMsg,
       structuredData,
       xmlPayload,
+      jsonPayload,
+      responseXml,
       transmissions: [...prevLogs, logEntry],
     };
   };
 
   // Validate custom URL SSRF safety if overridden
   if (customUrl && !isSafeExternalHttpsUrl(customUrl)) {
+    const msg =
+      'Neplatná nebo nepovolená vlastní adresa EET (vyžadováno veřejné HTTPS) — uloženo do offline fronty.';
     return queueOffline(
       'failed',
-      'Neplatná nebo nepovolená vlastní adresa EET (vyžadováno veřejné HTTPS) — uloženo do offline fronty.',
-      unsignedPreviewXml
+      msg,
+      unsignedPreviewXml,
+      buildEetJsonPayload({ sentToEet: false, signed: false, bkp, pkp, note: msg })
     );
   }
 
@@ -590,15 +678,32 @@ export async function processServerEetSubmission(params: {
     const reason = customer.simulateOffline
       ? 'Simulovaný výpadek spojení — uloženo do offline fronty k doposlání do Finanční správy.'
       : 'Zjednodušený režim EET — uloženo do fronty pro pozdější doposlání.';
-    return queueOffline('queued_offline', reason, unsignedPreviewXml);
+    return queueOffline(
+      'queued_offline',
+      reason,
+      unsignedPreviewXml,
+      buildEetJsonPayload({ sentToEet: false, signed: false, bkp, pkp, note: reason })
+    );
   }
 
   // Validate required EET v4 XSD identifiers before calling live government API
   if (eicCheck.error) {
-    return queueOffline('failed', `${eicCheck.error} Účtenka uložena k doposlání.`, unsignedPreviewXml);
+    const msg = `${eicCheck.error} Účtenka uložena k doposlání.`;
+    return queueOffline(
+      'failed',
+      msg,
+      unsignedPreviewXml,
+      buildEetJsonPayload({ sentToEet: false, signed: false, bkp, pkp, note: msg })
+    );
   }
   if (idJedCheck.error) {
-    return queueOffline('failed', `${idJedCheck.error} Účtenka uložena k doposlání.`, unsignedPreviewXml);
+    const msg = `${idJedCheck.error} Účtenka uložena k doposlání.`;
+    return queueOffline(
+      'failed',
+      msg,
+      unsignedPreviewXml,
+      buildEetJsonPayload({ sentToEet: false, signed: false, bkp, pkp, note: msg })
+    );
   }
 
   // Require a valid uploaded certificate for live Finanční správa SOAP signing (both Playground and Production)
@@ -607,20 +712,26 @@ export async function processServerEetSubmission(params: {
       env === 'playground'
         ? 'Pro živé odeslání do EET Playground (pg.trzbyeet.gov.cz) nahrajte testovací pokladní certifikát (.p12 / .pfx z eet.gov.cz) v Administraci → Pokladny a certifikáty. Účtenka byla uložena do offline fronty.'
         : 'Pro odeslání do ostrého EET (trzbyeet.gov.cz) nahrajte pokladní certifikát (.p12 / .pfx z DIS+ / MOJE daně) v Administraci → Pokladny a certifikáty. Účtenka byla uložena do offline fronty.';
-    return queueOffline('failed', missingCertMsg, unsignedPreviewXml);
-  }
-
-  if (certParseError || !parsedCert) {
     return queueOffline(
       'failed',
-      `${certParseError || 'Nelze odemknout certifikát pokladny.'} Účtenka uložena do offline fronty.`,
-      unsignedPreviewXml
+      missingCertMsg,
+      unsignedPreviewXml,
+      buildEetJsonPayload({ sentToEet: false, signed: false, bkp, pkp, note: missingCertMsg })
     );
   }
 
-  // Build real WS-Security signed EET v4.1 SOAP 1.1 Envelope
-  const uuidZpravy = crypto.randomUUID();
-  const { soapEnvelopeXml, bodyTrzbaXml } = buildSignedEetV4SoapEnvelope({
+  if (certParseError || !parsedCert) {
+    const msg = `${certParseError || 'Nelze odemknout certifikát pokladny.'} Účtenka uložena do offline fronty.`;
+    return queueOffline(
+      'failed',
+      msg,
+      unsignedPreviewXml,
+      buildEetJsonPayload({ sentToEet: false, signed: false, bkp, pkp, note: msg })
+    );
+  }
+
+  // Build real WS-Security signed EET v4.1 SOAP 1.1 Envelope (contains only public cert + RSA-SHA256 signature)
+  const { soapEnvelopeXml } = buildSignedEetV4SoapEnvelope({
     certificate: parsedCert,
     fields: {
       uuidZpravy,
@@ -636,17 +747,29 @@ export async function processServerEetSubmission(params: {
     },
   });
 
-  const storedXmlLog = [
-    `<!-- EET v4.1 SOAP (${env === 'production' ? 'OSTRÉ' : 'PLAYGROUND'}): ${targetEndpoint} -->`,
-    `<!-- Podepsáno certifikátem: ${parsedCert.subjectCn || register.certificateFileName || 'Pokladní certifikát'} (WS-Security RSA-SHA256) -->`,
-    bodyTrzbaXml,
-  ].join('\n');
-
+  const certSubject = parsedCert.subjectCn || register.certificateFileName || 'Pokladní certifikát';
   const wasPreviouslyOffline = Boolean(existingRecord?.generatedOfflineAt) || !firstSubmission;
 
   try {
     const { httpStatus, responseText } = await postSoapToEet(targetEndpoint, soapEnvelopeXml);
     const parsed = parseEetV4SoapResponse(responseText);
+
+    const jsonLog = buildEetJsonPayload({
+      sentToEet: true,
+      signed: true,
+      certificateSubject: certSubject,
+      bkp,
+      pkp,
+      response: {
+        httpStatus,
+        ok: parsed.ok,
+        pok: parsed.pok,
+        datPrij: parsed.datPrij,
+        errorCode: parsed.errorCode,
+        errorMessage: parsed.errorMessage,
+        warnings: parsed.warnings,
+      },
+    });
 
     if (parsed.ok && parsed.pok) {
       const finalStatus = wasPreviouslyOffline ? 'sent_delayed' : 'sent_immediate';
@@ -684,7 +807,9 @@ export async function processServerEetSubmission(params: {
         sentAt: parsed.datPrij || nowIso,
         attempts,
         structuredData,
-        xmlPayload: storedXmlLog,
+        xmlPayload: soapEnvelopeXml,
+        jsonPayload: jsonLog,
+        responseXml: responseText,
         transmissions: [...prevLogs, logEntry],
       };
     }
@@ -694,18 +819,28 @@ export async function processServerEetSubmission(params: {
         ? `Server Finanční správy vrátil HTTP ${httpStatus} — uloženo do offline fronty k doposlání.`
         : `${formatEetErrorExplanation(parsed.errorCode, parsed.errorMessage || `HTTP ${httpStatus}`)} Účtenka uložena do offline fronty.`;
 
-    return queueOffline('failed', errExplanation, storedXmlLog);
+    return queueOffline('failed', errExplanation, soapEnvelopeXml, jsonLog, responseText);
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
     const errMsg = isAbort
       ? `Spojení s Finanční správou (${targetEndpoint}) vypršelo po ${EET_REQUEST_TIMEOUT_MS / 1000} s — uloženo do offline fronty k doposlání.`
       : `Chyba spojení s Finanční správou (${targetEndpoint}): ${err instanceof Error ? err.message : 'síťová chyba'} — uloženo do offline fronty.`;
-    return queueOffline('failed', errMsg, storedXmlLog);
+    const jsonLog = buildEetJsonPayload({
+      sentToEet: true,
+      signed: true,
+      certificateSubject: certSubject,
+      bkp,
+      pkp,
+      note: errMsg,
+    });
+    return queueOffline('failed', errMsg, soapEnvelopeXml, jsonLog);
   }
 }
 
 export function buildQrPayloadsServer(params: {
   customer: CustomerProfile;
+  bankAccount?: string;
+  variableSymbol?: string;
   idProvoz: string;
   idPokl: string;
   receiptNumber: string;
@@ -713,7 +848,17 @@ export function buildQrPayloadsServer(params: {
   totalAmount: number | null;
   eet: EetRecord;
 }): { qrPayload: string; spaydPayload?: string } {
-  const { customer, idProvoz, idPokl, receiptNumber, createdAt, totalAmount, eet } = params;
+  const {
+    customer,
+    bankAccount,
+    variableSymbol,
+    idProvoz,
+    idPokl,
+    receiptNumber,
+    createdAt,
+    totalAmount,
+    eet,
+  } = params;
   const dt = new Date(createdAt);
   const pad = (n: number) => String(n).padStart(2, '0');
   const compactDt = `${dt.getFullYear()}${pad(dt.getMonth() + 1)}${pad(dt.getDate())}T${pad(dt.getHours())}${pad(dt.getMinutes())}${pad(dt.getSeconds())}`;
@@ -733,10 +878,10 @@ export function buildQrPayloadsServer(params: {
   else if (eet.bkp) qrFields.push(`BKP:${eet.bkp}`);
   else qrFields.push('NOEET');
 
-  const ibanClean = customer.iban.replace(/\s+/g, '').toUpperCase();
+  const ibanClean = toCzechIban(bankAccount) || toCzechIban(customer.iban);
   let spaydPayload: string | undefined;
-  if (/^CZ\d{22}$/.test(ibanClean) && totalAmount !== null && totalAmount > 0) {
-    const vs = receiptNumber.replace(/\D/g, '').slice(-10);
+  if (ibanClean && totalAmount !== null && totalAmount > 0) {
+    const vs = (variableSymbol ?? '').replace(/\D/g, '').slice(0, 10);
     const asciiName = customer.stallName
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')

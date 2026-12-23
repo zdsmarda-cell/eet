@@ -25,6 +25,7 @@ export interface RegisterItem {
   name: string;
   idProvoz: string;
   idPokl: string;
+  bankAccount: string;
   hasCertificate: boolean;
   certificateFileName: string | null;
   certificateFingerprint: string | null;
@@ -150,6 +151,8 @@ export interface EetRecord {
   lastError?: string;
   structuredData?: EetStructuredData;
   xmlPayload?: string;
+  jsonPayload?: string;
+  responseXml?: string;
   transmissions: EetTransmissionLog[];
 }
 
@@ -157,6 +160,7 @@ export interface EetRecord {
 export interface ReceiptListItem {
   id: string;
   receiptNumber: string;
+  variableSymbol?: string;
   createdAt: string;
   saleDate: string; // YYYY-MM-DD
   registerName: string;
@@ -181,6 +185,7 @@ export interface ReceiptListItem {
 export interface ReceiptDetail {
   id: string;
   receiptNumber: string;
+  variableSymbol?: string;
   createdAt: string;
   saleDate: string;
   saleMonth: string;

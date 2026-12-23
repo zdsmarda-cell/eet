@@ -41,10 +41,12 @@ import {
   formatTimeOnlyCs,
   paymentMethodLabel,
 } from '../lib/format';
+import { toCzechIban } from '../lib/spayd';
 import {
   fieldControlClass,
   localizeErrorMessage,
   validateIco,
+  validateOptionalBankAccount,
   validateOptionalUrl,
   validateRequired,
   type FieldErrors,
@@ -80,7 +82,7 @@ interface AdminViewProps {
 
 type AdminSection = 'sales' | 'registers' | 'company';
 type CompanyField = 'stallName' | 'ico' | 'eetCustomUrl';
-type RegisterField = 'name' | 'idProvoz' | 'idPokl' | 'certificate';
+type RegisterField = 'name' | 'idProvoz' | 'idPokl' | 'bankAccount' | 'certificate';
 
 interface DayReceiptsState {
   items: ReceiptListItem[];
@@ -143,6 +145,7 @@ export function AdminView({
     name: string;
     idProvoz: string;
     idPokl: string;
+    bankAccount: string;
     existingCertName: string | null;
     certFileName: string | null;
     certBase64: string | null;
@@ -397,6 +400,8 @@ export function AdminView({
     if (provErr) errors.idProvoz = provErr;
     const poklErr = validateRequired(regModal.idPokl, 'Zadejte ID pokladny (např. POKL-01).');
     if (poklErr) errors.idPokl = poklErr;
+    const bankErr = validateOptionalBankAccount(regModal.bankAccount);
+    if (bankErr) errors.bankAccount = bankErr;
 
     if (Object.keys(errors).length > 0) {
       setRegErrors(errors);
@@ -411,6 +416,7 @@ export function AdminView({
           name: regModal.name.trim(),
           idProvoz: regModal.idProvoz.trim(),
           idPokl: regModal.idPokl.trim(),
+          bankAccount: regModal.bankAccount.trim(),
           certificateFileName: regModal.certFileName,
           certificateBase64: regModal.certBase64,
           certificatePassphrase: regModal.certPassphrase,
@@ -421,6 +427,7 @@ export function AdminView({
           name: regModal.name.trim(),
           idProvoz: regModal.idProvoz.trim(),
           idPokl: regModal.idPokl.trim(),
+          bankAccount: regModal.bankAccount.trim(),
           certificateFileName: regModal.certFileName ?? undefined,
           certificateBase64: regModal.certBase64 ?? undefined,
           certificatePassphrase: regModal.certPassphrase,
@@ -431,7 +438,12 @@ export function AdminView({
       setRegModal(null);
       await onRegistersChanged();
     } catch (err) {
-      onToast(localizeErrorMessage(err, 'Nepodařilo se uložit pokladnu.'));
+      const msg = localizeErrorMessage(err, 'Nepodařilo se uložit pokladnu.');
+      if (msg.toLowerCase().includes('účt') || msg.toLowerCase().includes('iban')) {
+        setRegErrors({ bankAccount: msg });
+      } else {
+        onToast(msg);
+      }
     } finally {
       setSavingReg(false);
     }
@@ -882,6 +894,16 @@ export function AdminView({
                                         <span className="text-slate-600">
                                           {paymentMethodLabel(item.paymentMethod)}
                                         </span>
+                                        {item.variableSymbol && (
+                                          <>
+                                            <span className="text-slate-300" aria-hidden="true">
+                                              ·
+                                            </span>
+                                            <span className="font-mono text-teal-800 tabular-nums">
+                                              VS {item.variableSymbol}
+                                            </span>
+                                          </>
+                                        )}
                                       </div>
 
                                       <p className="truncate text-xs text-slate-600">
@@ -1017,8 +1039,8 @@ export function AdminView({
                 Evidence pokladen a EET certifikátů
               </h2>
               <p className="text-xs text-slate-500">
-                Každá pokladna má vlastní název, ID provozovny/pokladny a uložený šifrovaný EET
-                certifikát (.p12 / .pfx / .pem).
+                Každá pokladna má vlastní název, ID provozovny/pokladny, bankovní účet pro QR
+                platby a uložený šifrovaný EET certifikát (.p12 / .pfx / .pem).
               </p>
             </div>
             <button
@@ -1030,6 +1052,7 @@ export function AdminView({
                   name: '',
                   idProvoz: '11',
                   idPokl: `POKL-0${registers.length + 1}`,
+                  bankAccount: '',
                   existingCertName: null,
                   certFileName: null,
                   certBase64: null,
@@ -1075,6 +1098,30 @@ export function AdminView({
                           <span className="text-xs font-semibold text-teal-700 whitespace-nowrap">
                             Aktivní v pokladně
                           </span>
+                        )}
+                      </div>
+
+                      {/* Bank account for QR payments */}
+                      <div className="rounded-xl border border-slate-200 bg-[#f4f5f7] p-3 text-xs">
+                        {reg.bankAccount ? (
+                          <div className="space-y-0.5">
+                            <div className="text-[11px] font-medium text-slate-500">
+                              Účet pro QR platbu
+                            </div>
+                            <div className="font-mono font-semibold text-slate-900">
+                              {reg.bankAccount}
+                            </div>
+                            {toCzechIban(reg.bankAccount) &&
+                              toCzechIban(reg.bankAccount) !== reg.bankAccount.replace(/\s+/g, '').toUpperCase() && (
+                                <div className="font-mono text-[10px] text-teal-800">
+                                  IBAN: {toCzechIban(reg.bankAccount)}
+                                </div>
+                              )}
+                          </div>
+                        ) : (
+                          <div className="text-amber-800">
+                            Účet pro QR platbu u této pokladny nenastaven (doplňte v „Upravit“).
+                          </div>
                         )}
                       </div>
 
@@ -1132,6 +1179,7 @@ export function AdminView({
                               name: reg.name,
                               idProvoz: reg.idProvoz,
                               idPokl: reg.idPokl,
+                              bankAccount: reg.bankAccount || '',
                               existingCertName: reg.certificateFileName,
                               certFileName: null,
                               certBase64: null,
@@ -1600,6 +1648,50 @@ export function AdminView({
                     </p>
                   )}
                 </div>
+              </div>
+
+              <div>
+                <label htmlFor="reg-bank" className="block text-xs font-semibold text-slate-700">
+                  Číslo účtu pro QR platbu (český formát nebo IBAN)
+                </label>
+                <input
+                  id="reg-bank"
+                  type="text"
+                  aria-invalid={Boolean(regErrors.bankAccount)}
+                  value={regModal.bankAccount}
+                  onChange={(e) => {
+                    setRegModal({ ...regModal, bankAccount: e.target.value });
+                    clearRegErr('bankAccount');
+                  }}
+                  placeholder="19-2000145399/0800 nebo CZ6508000000192000145399"
+                  className={fieldControlClass(
+                    Boolean(regErrors.bankAccount),
+                    'mt-1.5 min-h-[44px] w-full rounded-xl border px-3.5 font-mono text-xs focus:outline-none'
+                  )}
+                />
+                {regErrors.bankAccount ? (
+                  <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                    {regErrors.bankAccount}
+                  </p>
+                ) : regModal.bankAccount.trim() ? (
+                  (() => {
+                    const derived = toCzechIban(regModal.bankAccount);
+                    return derived ? (
+                      <p className="mt-1 font-mono text-[11px] font-medium text-teal-700">
+                        Platný účet pro QR · IBAN: {derived}
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-xs font-medium text-rose-700">
+                        Zadejte platné české číslo účtu (např. 19-2000145399/0800) nebo český IBAN.
+                      </p>
+                    );
+                  })()
+                ) : (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Tento účet se použije v platebním QR kódu u každé účtenky vystavené z této
+                    pokladny.
+                  </p>
+                )}
               </div>
 
               {/* Certificate Upload Box */}

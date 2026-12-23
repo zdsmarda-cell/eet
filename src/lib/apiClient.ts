@@ -291,6 +291,7 @@ class ApiClient {
     name: string;
     idProvoz: string;
     idPokl: string;
+    bankAccount?: string;
     certificateFileName?: string | null;
     certificateBase64?: string | null;
     certificatePassphrase?: string;
@@ -308,6 +309,7 @@ class ApiClient {
       name?: string;
       idProvoz?: string;
       idPokl?: string;
+      bankAccount?: string;
       active?: boolean;
       certificateFileName?: string | null;
       certificateBase64?: string | null;
@@ -383,6 +385,7 @@ class ApiClient {
       name: string;
       idProvoz: string;
       idPokl: string;
+      bankAccount?: string;
       certificateFileName?: string | null;
       certificateBase64?: string | null;
       certificatePassphrase?: string;
@@ -405,6 +408,7 @@ class ApiClient {
       name?: string;
       idProvoz?: string;
       idPokl?: string;
+      bankAccount?: string;
       active?: boolean;
       certificateFileName?: string | null;
       certificateBase64?: string | null;
@@ -515,12 +519,20 @@ class ApiClient {
 
   // ---- Receipts & Admin Lazy Loading ----
 
+  async generateVariableSymbol(): Promise<string> {
+    const res = await this.request<{ variableSymbol: string }>('/api/receipts/next-vs', {
+      method: 'POST',
+    });
+    return res.variableSymbol;
+  }
+
   async createReceipt(params: {
     items: CartItem[];
     paymentMethod: PaymentMethod;
     cashReceived?: number;
     eetRequested: boolean;
     registerId?: string | null;
+    variableSymbol?: string;
   }): Promise<ReceiptDetail> {
     const res = await this.request<{ receipt: ReceiptDetail }>('/api/receipts', {
       method: 'POST',

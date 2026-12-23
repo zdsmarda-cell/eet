@@ -66,6 +66,7 @@ export interface DataStore {
     name: string;
     idProvoz: string;
     idPokl: string;
+    bankAccount?: string;
     certificateFileName?: string | null;
     certificateBase64?: string | null;
     certificatePassphrase?: string;
@@ -77,6 +78,7 @@ export interface DataStore {
       name?: string;
       idProvoz?: string;
       idPokl?: string;
+      bankAccount?: string;
       active?: boolean;
       certificateFileName?: string | null;
       certificateBase64?: string | null;
@@ -132,6 +134,8 @@ export interface DataStore {
   deleteProduct(customerId: string, productId: string): Promise<boolean>;
 
   nextReceiptNumber(customerId: string): Promise<string>;
+  generateUniqueVariableSymbol(customerId: string, dateIso?: string): Promise<string>;
+  isVariableSymbolUsed(customerId: string, variableSymbol: string): Promise<boolean>;
   insertReceipt(customerId: string, receipt: ReceiptDetail): Promise<ReceiptDetail>;
   updateReceipt(
     customerId: string,
@@ -213,6 +217,10 @@ const localJsonStore: DataStore = {
   deleteProduct: async (customerId, productId) => localRepo.deleteProduct(customerId, productId),
 
   nextReceiptNumber: async (customerId) => localRepo.nextReceiptNumber(customerId),
+  generateUniqueVariableSymbol: async (customerId, dateIso) =>
+    localRepo.generateUniqueVariableSymbol(customerId, dateIso),
+  isVariableSymbolUsed: async (customerId, variableSymbol) =>
+    localRepo.isVariableSymbolUsed(customerId, variableSymbol),
   insertReceipt: async (customerId, receipt) => localRepo.insertReceipt(customerId, receipt),
   updateReceipt: async (customerId, receiptId, updater) =>
     localRepo.updateReceipt(customerId, receiptId, updater),

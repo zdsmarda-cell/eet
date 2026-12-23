@@ -17,6 +17,11 @@ import type {
 } from '../src/types.ts';
 import { hashPassword, sha256Hex } from './auth.ts';
 import {
+  formatCzechYymmdd,
+  normalizeBankAccountInput,
+  pickRandomUnusedVs,
+} from './bankAccount.ts';
+import {
   decryptCertificatePayload,
   encryptCertificatePayload,
   type StoredCertificateSecret,
@@ -34,6 +39,7 @@ interface StoredRegister {
   name: string;
   idProvoz: string;
   idPokl: string;
+  bankAccount: string;
   certificateFileName: string | null;
   certificateFingerprint: string | null;
   certificateEncryptedBlob: string | null;
@@ -115,6 +121,7 @@ function toPublicRegister(r: StoredRegister): RegisterItem {
     name: r.name,
     idProvoz: r.idProvoz,
     idPokl: r.idPokl,
+    bankAccount: r.bankAccount ?? '',
     hasCertificate: Boolean(r.certificateEncryptedBlob),
     certificateFileName: r.certificateFileName,
     certificateFingerprint: r.certificateFingerprint,
@@ -170,6 +177,7 @@ function createSeedState(): DatabaseState {
     name: 'Hlavní pokladna',
     idProvoz: '11',
     idPokl: 'POKL-01',
+    bankAccount: '',
     certificateFileName: null,
     certificateFingerprint: null,
     certificateEncryptedBlob: null,
@@ -339,6 +347,7 @@ class ServerRepository {
       name: 'Hlavní pokladna',
       idProvoz: '11',
       idPokl: 'POKL-01',
+      bankAccount: '',
       certificateFileName: null,
       certificateFingerprint: null,
       certificateEncryptedBlob: null,
@@ -446,6 +455,7 @@ class ServerRepository {
       name: 'Výchozí pokladna',
       idProvoz: '11',
       idPokl: 'POKL-01',
+      bankAccount: '',
       hasCertificate: false,
       certificateFileName: null,
       certificateFingerprint: null,
@@ -471,6 +481,7 @@ class ServerRepository {
     name: string;
     idProvoz: string;
     idPokl: string;
+    bankAccount?: string;
     certificateFileName?: string | null;
     certificateBase64?: string | null;
     certificatePassphrase?: string;
@@ -483,6 +494,7 @@ class ServerRepository {
       name: params.name.trim(),
       idProvoz: params.idProvoz.trim() || '11',
       idPokl: params.idPokl.trim() || 'POKL-01',
+      bankAccount: normalizeBankAccountInput(params.bankAccount ?? ''),
       certificateFileName: hasCert ? params.certificateFileName!.trim().slice(0, 180) : null,
       certificateFingerprint: hasCert ? sha256Hex(params.certificateBase64!) : null,
       certificateEncryptedBlob: hasCert
@@ -511,6 +523,7 @@ class ServerRepository {
       name?: string;
       idProvoz?: string;
       idPokl?: string;
+      bankAccount?: string;
       active?: boolean;
       certificateFileName?: string | null;
       certificateBase64?: string | null;
@@ -526,6 +539,7 @@ class ServerRepository {
     if (patch.name !== undefined) reg.name = patch.name.trim();
     if (patch.idProvoz !== undefined) reg.idProvoz = patch.idProvoz.trim() || '11';
     if (patch.idPokl !== undefined) reg.idPokl = patch.idPokl.trim() || 'POKL-01';
+    if (patch.bankAccount !== undefined) reg.bankAccount = normalizeBankAccountInput(patch.bankAccount);
     if (patch.active !== undefined) reg.active = patch.active;
 
     if (patch.removeCertificate) {
@@ -805,6 +819,23 @@ class ServerRepository {
     return `${year}-${String(customer.receiptSeqNum).padStart(4, '0')}`;
   }
 
+  generateUniqueVariableSymbol(customerId: string, dateIso?: string): string {
+    const prefix = formatCzechYymmdd(dateIso);
+    const used = new Set<string>();
+    for (const r of this.state.receipts) {
+      if (r.customerId === customerId && r.variableSymbol && r.variableSymbol.startsWith(prefix)) {
+        used.add(r.variableSymbol);
+      }
+    }
+    return pickRandomUnusedVs(prefix, used);
+  }
+
+  isVariableSymbolUsed(customerId: string, variableSymbol: string): boolean {
+    return this.state.receipts.some(
+      (r) => r.customerId === customerId && r.variableSymbol === variableSymbol
+    );
+  }
+
   insertReceipt(customerId: string, receipt: ReceiptDetail): ReceiptDetail {
     const stored: StoredReceipt = { ...receipt, customerId };
     this.state.receipts.unshift(stored);
@@ -916,6 +947,7 @@ class ServerRepository {
       (r): ReceiptListItem => ({
         id: r.id,
         receiptNumber: r.receiptNumber,
+        variableSymbol: r.variableSymbol,
         createdAt: r.createdAt,
         saleDate: r.saleDate,
         registerName: r.registerName || r.idPokl,
@@ -956,6 +988,7 @@ class ServerRepository {
         if (r.customerId !== params.customerId) return false;
         if (!q) return true;
         if (r.receiptNumber.toLowerCase().includes(q)) return true;
+        if ((r.variableSymbol ?? '').toLowerCase().includes(q)) return true;
         if (r.registerName.toLowerCase().includes(q)) return true;
         return r.items.some((i) => i.name.toLowerCase().includes(q));
       })
@@ -965,6 +998,7 @@ class ServerRepository {
       (r): ReceiptListItem => ({
         id: r.id,
         receiptNumber: r.receiptNumber,
+        variableSymbol: r.variableSymbol,
         createdAt: r.createdAt,
         saleDate: r.saleDate,
         registerName: r.registerName || r.idPokl,

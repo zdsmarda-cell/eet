@@ -38,7 +38,7 @@ import {
   formatDateTimeCs,
   paymentMethodLabel,
 } from '../lib/format';
-import { buildSpaydPayload, isValidCzechIban } from '../lib/spayd';
+import { buildSpaydPayload, toCzechIban } from '../lib/spayd';
 import { fieldControlClass } from '../lib/validation';
 import { QrCanvas } from './QrCanvas';
 
@@ -55,6 +55,7 @@ interface PosViewProps {
     cashReceived?: number;
     eetRequested: boolean;
     registerId?: string | null;
+    variableSymbol?: string;
     printReceipt: boolean;
   }) => Promise<boolean>;
   onOpenReceipt: (receiptId: string) => Promise<void>;
@@ -99,11 +100,33 @@ export function PosView({
   const [receiptSearch, setReceiptSearch] = useState('');
   const [printingReceiptId, setPrintingReceiptId] = useState<string | null>(null);
 
+  // Active register & effective bank account (register account has priority over fallback customer.iban)
+  const activeRegister = useMemo(
+    () => registers.find((r) => r.id === customer.activeRegisterId) ?? registers[0] ?? null,
+    [registers, customer.activeRegisterId]
+  );
+  const effectiveBankAccount = activeRegister?.bankAccount?.trim() || customer.iban;
+  const effectiveIban = useMemo(() => toCzechIban(effectiveBankAccount), [effectiveBankAccount]);
+
+  // Unique 10-digit random Variable Symbol (YYMMDD + 4 random digits) pre-fetched from server
+  // so QR scanned by customer before saving matches the saved receipt's VS.
+  const [draftVs, setDraftVs] = useState<string | null>(null);
+  const refreshDraftVs = useCallback(async () => {
+    try {
+      const vs = await apiClient.generateVariableSymbol();
+      setDraftVs(vs);
+    } catch {
+      // non-fatal: server will still assign a unique VS on save
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDraftVs();
+  }, [customer.id, refreshDraftVs]);
+
   // Cart & checkout state (QR first, Cash second — NO card payment)
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(() =>
-    isValidCzechIban(customer.iban) ? 'qr' : 'cash'
-  );
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('qr');
   const [eetRequested, setEetRequested] = useState<boolean>(customer.eetEnabled);
   const [printReceipt, setPrintReceipt] = useState<boolean>(customer.autoPrintOnSale);
   const [cashInput, setCashInput] = useState('');
@@ -111,16 +134,19 @@ export function PosView({
   const [submitting, setSubmitting] = useState(false);
 
   // Fullscreen QR overlay so customer can scan right from screen
-  const [zoomedQr, setZoomedQr] = useState<{ payload: string; amount: number } | null>(null);
+  const [zoomedQr, setZoomedQr] = useState<{
+    payload: string;
+    amount: number;
+    variableSymbol?: string | null;
+    accountLabel?: string;
+  } | null>(null);
 
   // Mobile 1-tap product price + EET + Print entry sheet
   const [entryProduct, setEntryProduct] = useState<ProductItem | null>(null);
   const [entryPriceStr, setEntryPriceStr] = useState('');
   const [entryQty, setEntryQty] = useState(1);
   const [entryEet, setEntryEet] = useState<boolean>(customer.eetEnabled);
-  const [entryPayment, setEntryPayment] = useState<PaymentMethod>(() =>
-    isValidCzechIban(customer.iban) ? 'qr' : 'cash'
-  );
+  const [entryPayment, setEntryPayment] = useState<PaymentMethod>('qr');
   const [entryPrintReceipt, setEntryPrintReceipt] = useState<boolean>(customer.autoPrintOnSale);
 
   useEffect(() => {
@@ -272,15 +298,16 @@ export function PosView({
   }, [parsedEntryPrice, entryQty]);
 
   const entrySpaydPayload = useMemo(() => {
-    if (entryTotalAmount === null || entryTotalAmount <= 0 || !isValidCzechIban(customer.iban)) {
+    if (entryTotalAmount === null || entryTotalAmount <= 0 || !effectiveIban) {
       return null;
     }
     return buildSpaydPayload({
-      iban: customer.iban,
+      iban: effectiveIban,
       amount: entryTotalAmount,
       stallName: customer.stallName,
+      variableSymbol: draftVs ?? undefined,
     });
-  }, [entryTotalAmount, customer.iban, customer.stallName]);
+  }, [entryTotalAmount, effectiveIban, customer.stallName, draftVs]);
 
   const buildEntryCartItem = (): CartItem | null => {
     if (!entryProduct) return null;
@@ -325,10 +352,12 @@ export function PosView({
             : undefined,
         eetRequested: entryEet && item.unitPrice !== null,
         registerId: customer.activeRegisterId,
+        variableSymbol: draftVs ?? undefined,
         printReceipt: entryPrintReceipt,
       });
       if (ok) {
         setEntryProduct(null);
+        void refreshDraftVs();
       }
     } finally {
       setSubmitting(false);
@@ -375,13 +404,14 @@ export function PosView({
     parsedCash < totalAmount;
 
   const liveSpaydPayload = useMemo(() => {
-    if (totalAmount === null || totalAmount <= 0 || !isValidCzechIban(customer.iban)) return null;
+    if (totalAmount === null || totalAmount <= 0 || !effectiveIban) return null;
     return buildSpaydPayload({
-      iban: customer.iban,
+      iban: effectiveIban,
       amount: totalAmount,
       stallName: customer.stallName,
+      variableSymbol: draftVs ?? undefined,
     });
-  }, [totalAmount, customer.iban, customer.stallName]);
+  }, [totalAmount, effectiveIban, customer.stallName, draftVs]);
 
   const handleCheckoutCart = async () => {
     if (cart.length === 0 || submitting || cashInsufficient) return;
@@ -393,12 +423,14 @@ export function PosView({
         cashReceived: paymentMethod === 'cash' && totalAmount !== null ? parsedCash : undefined,
         eetRequested: eetRequested && totalAmount !== null,
         registerId: customer.activeRegisterId,
+        variableSymbol: draftVs ?? undefined,
         printReceipt,
       });
       if (ok) {
         setCart([]);
         setCashInput('');
         setMobileCartOpen(false);
+        void refreshDraftVs();
       }
     } finally {
       setSubmitting(false);
@@ -512,7 +544,14 @@ export function PosView({
           liveSpaydPayload ? (
             <button
               type="button"
-              onClick={() => setZoomedQr({ payload: liveSpaydPayload, amount: totalAmount })}
+              onClick={() =>
+                setZoomedQr({
+                  payload: liveSpaydPayload,
+                  amount: totalAmount,
+                  variableSymbol: draftVs,
+                  accountLabel: effectiveBankAccount,
+                })
+              }
               className="group w-full rounded-xl border border-teal-200 bg-white p-3 text-center transition-colors hover:border-teal-500"
             >
               <div className="mb-1.5 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-teal-800">
@@ -524,10 +563,22 @@ export function PosView({
               <div className="mt-1 font-mono text-xs font-bold text-slate-900 tabular-nums">
                 {formatCzkFixed(totalAmount)}
               </div>
+              {draftVs && (
+                <div className="mt-0.5 font-mono text-[11px] font-semibold text-teal-800 tabular-nums">
+                  VS: {draftVs}
+                </div>
+              )}
+              {effectiveBankAccount && (
+                <div className="mt-0.5 truncate font-mono text-[10px] text-slate-500">
+                  Účet: {effectiveBankAccount}
+                </div>
+              )}
             </button>
           ) : (
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-              Pro zobrazení platebního QR kódu vyplňte IBAN v sekci <strong>Nastavení</strong>.
+              Pro zobrazení platebního QR kódu nastavte číslo účtu u aktivní pokladny v sekci{' '}
+              <strong>Administrace → Pokladny &amp; certifikáty</strong> (nebo výchozí účet v{' '}
+              <strong>Nastavení</strong>).
             </div>
           )
         )}
@@ -770,7 +821,7 @@ export function PosView({
                   type="text"
                   value={receiptSearch}
                   onChange={(e) => setReceiptSearch(e.target.value)}
-                  placeholder="Hledat číslo dokladu či položku…"
+                  placeholder="Hledat číslo dokladu, VS či položku…"
                   className="min-h-[40px] w-56 rounded-xl border border-slate-200 bg-[#f4f5f7] py-1.5 pr-3 pl-9 text-xs text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none sm:w-64"
                 />
               </div>
@@ -837,6 +888,11 @@ export function PosView({
                           <span className="text-xs font-medium text-slate-700">
                             {paymentMethodLabel(r.paymentMethod)}
                           </span>
+                          {r.variableSymbol && (
+                            <span className="font-mono text-[11px] font-semibold text-teal-800 tabular-nums">
+                              VS {r.variableSymbol}
+                            </span>
+                          )}
                           <span
                             className={`text-[11px] font-semibold ${
                               r.eetStatus === 'sent_immediate' || r.eetStatus === 'sent_delayed'
@@ -1224,20 +1280,34 @@ export function PosView({
                     ))}
                   </div>
 
-                  {entryPayment === 'qr' && entrySpaydPayload && entryTotalAmount !== null && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setZoomedQr({ payload: entrySpaydPayload, amount: entryTotalAmount })
-                      }
-                      className="flex w-full items-center justify-between rounded-xl border border-teal-200 bg-teal-50/50 px-3 py-2 text-left text-xs font-semibold text-teal-900 hover:bg-teal-50"
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <QrCode className="h-4 w-4 text-teal-700" />
-                        Zobrazit velký QR kód na displeji ({formatCzk(entryTotalAmount)})
-                      </span>
-                      <Maximize2 className="h-3.5 w-3.5 text-teal-700" />
-                    </button>
+                  {entryPayment === 'qr' && entryTotalAmount !== null && entryTotalAmount > 0 && (
+                    entrySpaydPayload ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setZoomedQr({
+                            payload: entrySpaydPayload,
+                            amount: entryTotalAmount,
+                            variableSymbol: draftVs,
+                            accountLabel: effectiveBankAccount,
+                          })
+                        }
+                        className="flex w-full items-center justify-between rounded-xl border border-teal-200 bg-teal-50/50 px-3 py-2 text-left text-xs font-semibold text-teal-900 hover:bg-teal-50"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <QrCode className="h-4 w-4 text-teal-700 shrink-0" />
+                          <span>
+                            Zobrazit QR kód ({formatCzk(entryTotalAmount)}
+                            {draftVs ? ` · VS ${draftVs}` : ''})
+                          </span>
+                        </span>
+                        <Maximize2 className="h-3.5 w-3.5 text-teal-700 shrink-0" />
+                      </button>
+                    ) : (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                        Nastavte číslo účtu pokladny v sekci Administrace → Pokladny &amp; certifikáty.
+                      </div>
+                    )
                   )}
                 </div>
               )}
@@ -1355,6 +1425,16 @@ export function PosView({
             <div className="mt-4 font-mono text-2xl font-extrabold text-slate-950 tabular-nums">
               {formatCzkFixed(zoomedQr.amount)}
             </div>
+            {zoomedQr.variableSymbol && (
+              <div className="mt-1 font-mono text-sm font-bold text-teal-800 tabular-nums">
+                VS: {zoomedQr.variableSymbol}
+              </div>
+            )}
+            {zoomedQr.accountLabel && (
+              <div className="mt-0.5 font-mono text-xs text-slate-500">
+                Účet: {zoomedQr.accountLabel}
+              </div>
+            )}
             <p className="mt-1 text-xs text-slate-500">{customer.stallName}</p>
             <button
               type="button"

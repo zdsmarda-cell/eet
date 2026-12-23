@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS registers (
   name                    VARCHAR(160) NOT NULL COMMENT 'Název pokladny',
   id_provoz               VARCHAR(16)  NOT NULL DEFAULT '11',
   id_pokl                 VARCHAR(32)  NOT NULL DEFAULT 'POKL-01',
+  bank_account            VARCHAR(64)  NOT NULL DEFAULT '' COMMENT 'Číslo účtu (český formát nebo IBAN) pro QR platby',
   cert_file_name          VARCHAR(200) NULL,
   cert_fingerprint        CHAR(64)     NULL,
   cert_encrypted_blob     MEDIUMTEXT   NULL COMMENT 'AES-256-GCM šifrovaný EET certifikát (.p12/.pem)',
@@ -99,6 +100,7 @@ CREATE TABLE IF NOT EXISTS receipts (
   id_provoz                VARCHAR(16)   NOT NULL DEFAULT '11',
   id_pokl                  VARCHAR(32)   NOT NULL DEFAULT 'POKL-01',
   receipt_number           VARCHAR(32)   NOT NULL,
+  variable_symbol          VARCHAR(16)   NULL COMMENT 'Unikátní 10místný variabilní symbol (YYMMDD + 4 náhodné číslice)',
   created_at               DATETIME(3)   NOT NULL,
   sale_date                DATE          NOT NULL,
   sale_month               CHAR(7)       NOT NULL COMMENT 'YYYY-MM for fast monthly Excel exports',
@@ -120,6 +122,8 @@ CREATE TABLE IF NOT EXISTS receipts (
   eet_attempts             INT           NOT NULL DEFAULT 0,
   eet_last_error           VARCHAR(255)  NULL,
   eet_xml_payload          MEDIUMTEXT    NULL,
+  eet_json_payload         MEDIUMTEXT    NULL,
+  eet_response_xml         MEDIUMTEXT    NULL,
   is_storno                TINYINT(1)    NOT NULL DEFAULT 0,
   storno_of_receipt_number VARCHAR(32)   NULL,
   stornoed_by_receipt_no   VARCHAR(32)   NULL,
@@ -129,6 +133,7 @@ CREATE TABLE IF NOT EXISTS receipts (
   INDEX idx_rcp_cust_date (customer_id, sale_date, created_at),
   INDEX idx_rcp_cust_month (customer_id, sale_month, created_at),
   INDEX idx_rcp_cust_eet (customer_id, eet_status),
+  UNIQUE KEY uq_rcp_cust_vs (customer_id, variable_symbol),
   CONSTRAINT fk_rcp_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE,
   CONSTRAINT fk_rcp_register FOREIGN KEY (register_id) REFERENCES registers(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci;

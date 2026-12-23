@@ -19,6 +19,11 @@ import type {
   VatRate,
 } from '../src/types.ts';
 import { hashPassword, sha256Hex } from './auth.ts';
+import {
+  formatCzechYymmdd,
+  normalizeBankAccountInput,
+  pickRandomUnusedVs,
+} from './bankAccount.ts';
 import type { RuntimeConfig } from './config.ts';
 import {
   decryptCertificatePayload,
@@ -109,6 +114,7 @@ function mapRegisterRow(row: RowDataPacket): RegisterItem {
     name: String(row.name),
     idProvoz: String(row.id_provoz),
     idPokl: String(row.id_pokl),
+    bankAccount: String(row.bank_account || ''),
     hasCertificate: Boolean(row.has_cert),
     certificateFileName: row.cert_file_name ? String(row.cert_file_name) : null,
     certificateFingerprint: row.cert_fingerprint ? String(row.cert_fingerprint) : null,
@@ -160,6 +166,7 @@ const SCHEMA_STATEMENTS = [
     name VARCHAR(160) NOT NULL,
     id_provoz VARCHAR(16) NOT NULL DEFAULT '11',
     id_pokl VARCHAR(32) NOT NULL DEFAULT 'POKL-01',
+    bank_account VARCHAR(64) NOT NULL DEFAULT '',
     cert_file_name VARCHAR(200) NULL,
     cert_fingerprint CHAR(64) NULL,
     cert_encrypted_blob MEDIUMTEXT NULL,
@@ -211,6 +218,7 @@ const SCHEMA_STATEMENTS = [
     id_provoz VARCHAR(16) NOT NULL DEFAULT '11',
     id_pokl VARCHAR(32) NOT NULL DEFAULT 'POKL-01',
     receipt_number VARCHAR(32) NOT NULL,
+    variable_symbol VARCHAR(16) NULL,
     created_at DATETIME(3) NOT NULL,
     sale_date DATE NOT NULL,
     sale_month CHAR(7) NOT NULL,
@@ -232,6 +240,8 @@ const SCHEMA_STATEMENTS = [
     eet_attempts INT NOT NULL DEFAULT 0,
     eet_last_error VARCHAR(255) NULL,
     eet_xml_payload MEDIUMTEXT NULL,
+    eet_json_payload MEDIUMTEXT NULL,
+    eet_response_xml MEDIUMTEXT NULL,
     is_storno TINYINT(1) NOT NULL DEFAULT 0,
     storno_of_receipt_number VARCHAR(32) NULL,
     stornoed_by_receipt_no VARCHAR(32) NULL,
@@ -241,6 +251,7 @@ const SCHEMA_STATEMENTS = [
     INDEX idx_rcp_cust_date (customer_id, sale_date, created_at),
     INDEX idx_rcp_cust_month (customer_id, sale_month, created_at),
     INDEX idx_rcp_cust_eet (customer_id, eet_status),
+    UNIQUE KEY uq_rcp_cust_vs (customer_id, variable_symbol),
     CONSTRAINT fk_rcp_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE,
     CONSTRAINT fk_rcp_register FOREIGN KEY (register_id) REFERENCES registers(id) ON DELETE SET NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci`,
@@ -312,6 +323,29 @@ export class MariaDbRepository implements DataStore {
       await conn.execute(
         'ALTER TABLE customers ADD COLUMN IF NOT EXISTS wifi_printer_port INT NOT NULL DEFAULT 9100 AFTER wifi_printer_host'
       );
+      await conn.execute(
+        'ALTER TABLE receipts ADD COLUMN IF NOT EXISTS eet_json_payload MEDIUMTEXT NULL AFTER eet_xml_payload'
+      );
+      await conn.execute(
+        'ALTER TABLE receipts ADD COLUMN IF NOT EXISTS eet_response_xml MEDIUMTEXT NULL AFTER eet_json_payload'
+      );
+      await conn.execute(
+        "ALTER TABLE registers ADD COLUMN IF NOT EXISTS bank_account VARCHAR(64) NOT NULL DEFAULT '' AFTER id_pokl"
+      );
+      await conn.execute(
+        'ALTER TABLE receipts ADD COLUMN IF NOT EXISTS variable_symbol VARCHAR(16) NULL AFTER receipt_number'
+      );
+      try {
+        await conn.execute(
+          'ALTER TABLE receipts ADD UNIQUE INDEX uq_rcp_cust_vs (customer_id, variable_symbol)'
+        );
+      } catch (idxErr) {
+        const errno = (idxErr as { errno?: number; code?: string })?.errno;
+        const code = (idxErr as { code?: string })?.code;
+        if (errno !== 1061 && code !== 'ER_DUP_KEYNAME') {
+          throw idxErr;
+        }
+      }
       // Ensure default admin account exists when no admin is present yet
       const [admRows] = await conn.execute<RowDataPacket[]>(
         "SELECT COUNT(*) AS cnt FROM customers WHERE role = 'admin'"
@@ -590,7 +624,7 @@ export class MariaDbRepository implements DataStore {
 
   async listRegisters(customerId: string): Promise<RegisterItem[]> {
     const [rows] = await this.pool.execute<RowDataPacket[]>(
-      `SELECT id, name, id_provoz, id_pokl, cert_file_name, cert_fingerprint,
+      `SELECT id, name, id_provoz, id_pokl, bank_account, cert_file_name, cert_fingerprint,
               (cert_encrypted_blob IS NOT NULL) AS has_cert,
               cert_uploaded_at, active, created_at
        FROM registers
@@ -619,6 +653,7 @@ export class MariaDbRepository implements DataStore {
       name: 'Výchozí pokladna',
       idProvoz: '11',
       idPokl: 'POKL-01',
+      bankAccount: '',
       hasCertificate: false,
       certificateFileName: null,
       certificateFingerprint: null,
@@ -646,6 +681,7 @@ export class MariaDbRepository implements DataStore {
     name: string;
     idProvoz: string;
     idPokl: string;
+    bankAccount?: string;
     certificateFileName?: string | null;
     certificateBase64?: string | null;
     certificatePassphrase?: string;
@@ -659,18 +695,20 @@ export class MariaDbRepository implements DataStore {
     const certEncrypted = hasCert
       ? encryptCertificatePayload(params.certificateBase64!, params.certificatePassphrase ?? '')
       : null;
+    const bankAccount = normalizeBankAccountInput(params.bankAccount ?? '');
 
     await this.pool.execute(
       `INSERT INTO registers (
-        id, customer_id, name, id_provoz, id_pokl,
+        id, customer_id, name, id_provoz, id_pokl, bank_account,
         cert_file_name, cert_fingerprint, cert_encrypted_blob, cert_uploaded_at, active, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
       [
         id,
         params.customerId,
         params.name.trim(),
         params.idProvoz.trim() || '11',
         params.idPokl.trim() || 'POKL-01',
+        bankAccount,
         certFileName,
         certFingerprint,
         certEncrypted,
@@ -689,6 +727,7 @@ export class MariaDbRepository implements DataStore {
       name: params.name.trim(),
       idProvoz: params.idProvoz.trim() || '11',
       idPokl: params.idPokl.trim() || 'POKL-01',
+      bankAccount,
       hasCertificate: hasCert,
       certificateFileName: certFileName,
       certificateFingerprint: certFingerprint,
@@ -705,6 +744,7 @@ export class MariaDbRepository implements DataStore {
       name?: string;
       idProvoz?: string;
       idPokl?: string;
+      bankAccount?: string;
       active?: boolean;
       certificateFileName?: string | null;
       certificateBase64?: string | null;
@@ -726,6 +766,10 @@ export class MariaDbRepository implements DataStore {
     if (patch.idPokl !== undefined) {
       sets.push('id_pokl = ?');
       values.push(patch.idPokl.trim() || 'POKL-01');
+    }
+    if (patch.bankAccount !== undefined) {
+      sets.push('bank_account = ?');
+      values.push(normalizeBankAccountInput(patch.bankAccount));
     }
     if (patch.active !== undefined) {
       sets.push('active = ?');
@@ -757,7 +801,7 @@ export class MariaDbRepository implements DataStore {
     }
 
     const [rows] = await this.pool.execute<RowDataPacket[]>(
-      `SELECT id, name, id_provoz, id_pokl, cert_file_name, cert_fingerprint,
+      `SELECT id, name, id_provoz, id_pokl, bank_account, cert_file_name, cert_fingerprint,
               (cert_encrypted_blob IS NOT NULL) AS has_cert,
               cert_uploaded_at, active, created_at
        FROM registers WHERE id = ? AND customer_id = ? LIMIT 1`,
@@ -1088,6 +1132,27 @@ export class MariaDbRepository implements DataStore {
     }
   }
 
+  async generateUniqueVariableSymbol(customerId: string, dateIso?: string): Promise<string> {
+    const prefix = formatCzechYymmdd(dateIso);
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT variable_symbol FROM receipts WHERE customer_id = ? AND variable_symbol LIKE ?',
+      [customerId, `${prefix}%`]
+    );
+    const used = new Set<string>();
+    for (const row of rows) {
+      if (row.variable_symbol) used.add(String(row.variable_symbol));
+    }
+    return pickRandomUnusedVs(prefix, used);
+  }
+
+  async isVariableSymbolUsed(customerId: string, variableSymbol: string): Promise<boolean> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT 1 FROM receipts WHERE customer_id = ? AND variable_symbol = ? LIMIT 1',
+      [customerId, variableSymbol]
+    );
+    return rows.length > 0;
+  }
+
   async insertReceipt(customerId: string, receipt: ReceiptDetail): Promise<ReceiptDetail> {
     const conn = await this.pool.getConnection();
     try {
@@ -1095,14 +1160,14 @@ export class MariaDbRepository implements DataStore {
       await conn.execute(
         `INSERT INTO receipts (
           id, customer_id, register_id, register_name, id_provoz, id_pokl,
-          receipt_number, created_at, sale_date, sale_month,
+          receipt_number, variable_symbol, created_at, sale_date, sale_month,
           total_amount, is_summary_only, payment_method, cash_received, cash_change,
           is_vat_payer_snapshot, eet_requested, eet_status, eet_environment, eet_mode,
           eet_fik, eet_bkp, eet_pkp, eet_generated_offline_at, eet_sent_at,
-          eet_attempts, eet_last_error, eet_xml_payload,
+          eet_attempts, eet_last_error, eet_xml_payload, eet_json_payload, eet_response_xml,
           is_storno, storno_of_receipt_number, stornoed_by_receipt_no,
           qr_payload, spayd_payload, printed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           receipt.id,
           customerId,
@@ -1111,6 +1176,7 @@ export class MariaDbRepository implements DataStore {
           receipt.idProvoz,
           receipt.idPokl,
           receipt.receiptNumber,
+          receipt.variableSymbol ?? null,
           toMysqlDateTime(receipt.createdAt),
           receipt.saleDate,
           receipt.saleMonth,
@@ -1132,6 +1198,8 @@ export class MariaDbRepository implements DataStore {
           receipt.eet.attempts,
           receipt.eet.lastError ?? null,
           receipt.eet.xmlPayload ?? null,
+          receipt.eet.jsonPayload ?? null,
+          receipt.eet.responseXml ?? null,
           receipt.isStorno ? 1 : 0,
           receipt.stornoOfReceiptNumber ?? null,
           receipt.stornoedByReceiptNumber ?? null,
@@ -1242,6 +1310,7 @@ export class MariaDbRepository implements DataStore {
       return {
         id: rid,
         receiptNumber: String(r.receipt_number),
+        variableSymbol: r.variable_symbol ? String(r.variable_symbol) : undefined,
         createdAt: toIso(r.created_at),
         saleDate: toDateOnly(r.sale_date),
         saleMonth: String(r.sale_month),
@@ -1270,6 +1339,8 @@ export class MariaDbRepository implements DataStore {
           attempts: Number(r.eet_attempts || 0),
           lastError: r.eet_last_error ? String(r.eet_last_error) : undefined,
           xmlPayload: r.eet_xml_payload ? String(r.eet_xml_payload) : undefined,
+          jsonPayload: r.eet_json_payload ? String(r.eet_json_payload) : undefined,
+          responseXml: r.eet_response_xml ? String(r.eet_response_xml) : undefined,
           transmissions: txByReceipt.get(rid) ?? [],
         },
         isStorno: Boolean(r.is_storno),
@@ -1307,7 +1378,8 @@ export class MariaDbRepository implements DataStore {
         `UPDATE receipts
          SET eet_status = ?, eet_environment = ?, eet_fik = ?, eet_bkp = ?, eet_pkp = ?,
              eet_generated_offline_at = ?, eet_sent_at = ?, eet_attempts = ?, eet_last_error = ?,
-             eet_xml_payload = ?, stornoed_by_receipt_no = ?, qr_payload = ?, spayd_payload = ?,
+             eet_xml_payload = ?, eet_json_payload = ?, eet_response_xml = ?,
+             stornoed_by_receipt_no = ?, qr_payload = ?, spayd_payload = ?,
              printed_at = ?
          WHERE id = ? AND customer_id = ?`,
         [
@@ -1321,6 +1393,8 @@ export class MariaDbRepository implements DataStore {
           updated.eet.attempts,
           updated.eet.lastError ?? null,
           updated.eet.xmlPayload ?? null,
+          updated.eet.jsonPayload ?? null,
+          updated.eet.responseXml ?? null,
           updated.stornoedByReceiptNumber ?? null,
           updated.qrPayload,
           updated.spaydPayload ?? null,
@@ -1445,7 +1519,7 @@ export class MariaDbRepository implements DataStore {
 
     const [rows] = await this.pool.query<RowDataPacket[]>(
       `SELECT
-        r.id, r.receipt_number, r.created_at, DATE_FORMAT(r.sale_date, '%Y-%m-%d') AS sale_date_str,
+        r.id, r.receipt_number, r.variable_symbol, r.created_at, DATE_FORMAT(r.sale_date, '%Y-%m-%d') AS sale_date_str,
         r.register_name, r.id_pokl, r.total_amount, r.is_summary_only, r.payment_method,
         r.eet_requested, r.eet_status, r.eet_environment, r.eet_fik,
         r.eet_generated_offline_at, r.eet_sent_at, r.printed_at,
@@ -1464,6 +1538,7 @@ export class MariaDbRepository implements DataStore {
     const items: ReceiptListItem[] = rows.map((r) => ({
       id: String(r.id),
       receiptNumber: String(r.receipt_number),
+      variableSymbol: r.variable_symbol ? String(r.variable_symbol) : undefined,
       createdAt: toIso(r.created_at),
       saleDate: String(r.sale_date_str),
       registerName: String(r.register_name || r.id_pokl || ''),
@@ -1497,10 +1572,10 @@ export class MariaDbRepository implements DataStore {
     const hasSearch = q.length > 0;
     const like = `%${q}%`;
     const searchSql = hasSearch
-      ? `AND (r.receipt_number LIKE ? OR r.register_name LIKE ? OR EXISTS (SELECT 1 FROM receipt_items ri2 WHERE ri2.receipt_id = r.id AND ri2.name LIKE ?))`
+      ? `AND (r.receipt_number LIKE ? OR r.variable_symbol LIKE ? OR r.register_name LIKE ? OR EXISTS (SELECT 1 FROM receipt_items ri2 WHERE ri2.receipt_id = r.id AND ri2.name LIKE ?))`
       : '';
     const baseArgs: SqlParam[] = hasSearch
-      ? [params.customerId, like, like, like]
+      ? [params.customerId, like, like, like, like]
       : [params.customerId];
 
     const [countRows] = await this.pool.execute<RowDataPacket[]>(
@@ -1514,7 +1589,7 @@ export class MariaDbRepository implements DataStore {
 
     const [rows] = await this.pool.query<RowDataPacket[]>(
       `SELECT
-        r.id, r.receipt_number, r.created_at, DATE_FORMAT(r.sale_date, '%Y-%m-%d') AS sale_date_str,
+        r.id, r.receipt_number, r.variable_symbol, r.created_at, DATE_FORMAT(r.sale_date, '%Y-%m-%d') AS sale_date_str,
         r.register_name, r.id_pokl, r.total_amount, r.is_summary_only, r.payment_method,
         r.eet_requested, r.eet_status, r.eet_environment, r.eet_fik,
         r.eet_generated_offline_at, r.eet_sent_at, r.printed_at,
@@ -1533,6 +1608,7 @@ export class MariaDbRepository implements DataStore {
     const items: ReceiptListItem[] = rows.map((r) => ({
       id: String(r.id),
       receiptNumber: String(r.receipt_number),
+      variableSymbol: r.variable_symbol ? String(r.variable_symbol) : undefined,
       createdAt: toIso(r.created_at),
       saleDate: String(r.sale_date_str),
       registerName: String(r.register_name || r.id_pokl || ''),

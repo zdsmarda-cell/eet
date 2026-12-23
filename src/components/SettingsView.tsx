@@ -21,7 +21,7 @@ import type {
   RegisterItem,
 } from '../types';
 import { apiClient } from '../lib/apiClient';
-import { isValidCzechIban } from '../lib/spayd';
+import { toCzechIban } from '../lib/spayd';
 import { formatDateTimeCs } from '../lib/format';
 import {
   fieldControlClass,
@@ -78,7 +78,8 @@ export function SettingsView({
     });
   };
 
-  const ibanOk = isValidCzechIban(form.iban);
+  const derivedFallbackIban = toCzechIban(form.iban);
+  const ibanOk = Boolean(derivedFallbackIban);
   const isPrinterReady =
     printerState.status === 'connected' || printerState.status === 'virtual';
 
@@ -264,12 +265,24 @@ export function SettingsView({
               ))}
             </select>
             {activeRegister && (
-              <p className="mt-1 text-[11px] text-slate-500">
-                Certifikát pokladny:{' '}
-                {activeRegister.hasCertificate
-                  ? activeRegister.certificateFileName
-                  : 'nenahrán — nahrajte jej v Administrace → Pokladny & certifikáty'}
-              </p>
+              <div className="mt-1 space-y-0.5 text-[11px] text-slate-500">
+                <p>
+                  Účet pokladny pro QR platbu:{' '}
+                  {activeRegister.bankAccount ? (
+                    <span className="font-mono font-semibold text-slate-800">
+                      {activeRegister.bankAccount}
+                    </span>
+                  ) : (
+                    'nenastaven — nastavte jej v Administrace → Pokladny & certifikáty'
+                  )}
+                </p>
+                <p>
+                  Certifikát pokladny:{' '}
+                  {activeRegister.hasCertificate
+                    ? activeRegister.certificateFileName
+                    : 'nenahrán — nahrajte jej v Administrace → Pokladny & certifikáty'}
+                </p>
+              </div>
             )}
           </div>
 
@@ -553,20 +566,20 @@ export function SettingsView({
 
           <div>
             <label htmlFor="iban-input" className="block text-xs font-semibold text-slate-700">
-              IBAN pro QR Platbu (SPAYD)
+              Výchozí číslo účtu / IBAN (záloha pro QR Platbu)
             </label>
             <input
               id="iban-input"
               type="text"
-              aria-invalid={Boolean(fieldErrors.iban || (form.iban && !ibanOk))}
+              aria-invalid={Boolean(fieldErrors.iban || (form.iban.trim() && !ibanOk))}
               value={form.iban}
               onChange={(e) => {
-                setForm({ ...form, iban: e.target.value.toUpperCase() });
+                setForm({ ...form, iban: e.target.value });
                 clearFieldErr('iban');
               }}
-              placeholder="CZ6508000000192000145399"
+              placeholder="19-2000145399/0800 nebo CZ6508000000192000145399"
               className={fieldControlClass(
-                Boolean(fieldErrors.iban || (form.iban && !ibanOk)),
+                Boolean(fieldErrors.iban || (form.iban.trim() && !ibanOk)),
                 'mt-1.5 min-h-[44px] w-full rounded-xl border px-3 font-mono text-sm focus:outline-none'
               )}
             />
@@ -574,11 +587,18 @@ export function SettingsView({
               <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
                 {fieldErrors.iban}
               </p>
-            ) : form.iban ? (
+            ) : form.iban.trim() ? (
               <p className={`mt-1 text-xs font-medium ${ibanOk ? 'text-teal-700' : 'text-rose-700'}`}>
-                {ibanOk ? 'Platný český IBAN.' : 'Zadejte platný český IBAN (24 znaků začínajících CZ).'}
+                {ibanOk
+                  ? `Platný účet · IBAN: ${derivedFallbackIban}`
+                  : 'Zadejte platné české číslo účtu (např. 19-2000145399/0800) nebo český IBAN.'}
               </p>
-            ) : null}
+            ) : (
+              <p className="mt-1 text-[11px] text-slate-500">
+                Použije se jen tehdy, pokud aktivní pokladna nemá nastavené vlastní číslo účtu v
+                sekci Administrace → Pokladny & certifikáty.
+              </p>
+            )}
           </div>
         </section>
 
