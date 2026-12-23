@@ -21,8 +21,25 @@ function eetStatusCs(status: ReceiptDetail['eet']['status']): string {
       return 'Offline → doposláno později';
     case 'pending_offline':
       return 'Čeká v offline frontě';
+    case 'expired_offline':
+      return 'Vypršela 48h lhůta (neodesláno)';
     case 'not_registered':
       return 'Neeviduji do EET';
+  }
+}
+
+function eetOutcomeCs(outcome: ReceiptDetail['eet']['transmissions'][number]['outcome']): string {
+  switch (outcome) {
+    case 'sent_immediate':
+      return 'Odesláno ihned';
+    case 'sent_delayed':
+      return 'Doposláno z fronty';
+    case 'queued_offline':
+      return 'Uloženo do offline fronty';
+    case 'failed':
+      return 'Chyba odeslání';
+    case 'expired':
+      return 'Vyřazeno (vypršela 48h lhůta)';
   }
 }
 
@@ -59,6 +76,36 @@ function printedFilterLabelCs(f?: ReceiptFilters['printed']): string {
   if (f === 'printed') return 'Pouze vytištěné účtenky';
   if (f === 'unprinted') return 'Pouze nevytištěné účtenky';
   return 'Všechny (Vytištěné i nevytištěné)';
+}
+
+function eetStatusFilterLabelCs(f?: ReceiptFilters['eetStatus']): string {
+  switch (f) {
+    case 'sent_immediate':
+      return 'Pouze odesláno ihned online';
+    case 'sent_delayed':
+      return 'Pouze offline → doposláno později';
+    case 'pending_offline':
+      return 'Pouze čekající v offline frontě';
+    case 'expired_offline':
+      return 'Pouze vyřazené po 48h lhůtě';
+    case 'not_registered':
+      return 'Pouze bez EET / sumární';
+    default:
+      return 'Všechny stavy EET';
+  }
+}
+
+function dateRangeFilterLabelCs(dateFrom?: string, dateTo?: string): string {
+  const fmt = (iso: string) => {
+    const [y, m, d] = iso.split('-');
+    return d && m && y ? `${d}.${m}.${y}` : iso;
+  };
+  if (dateFrom && dateTo) {
+    return dateFrom === dateTo ? fmt(dateFrom) : `${fmt(dateFrom)} až ${fmt(dateTo)}`;
+  }
+  if (dateFrom) return `Od ${fmt(dateFrom)}`;
+  if (dateTo) return `Do ${fmt(dateTo)}`;
+  return 'Celé vybrané období';
 }
 
 export async function generateAccountingExcelBuffer(params: {
@@ -116,6 +163,7 @@ export async function generateAccountingExcelBuffer(params: {
   let countImmediate = 0;
   let countDelayed = 0;
   let countPending = 0;
+  let countExpired = 0;
   let countNoEet = 0;
   let countPrinted = 0;
   let countUnprinted = 0;
@@ -145,6 +193,7 @@ export async function generateAccountingExcelBuffer(params: {
     if (r.eet.status === 'sent_immediate') countImmediate += 1;
     else if (r.eet.status === 'sent_delayed') countDelayed += 1;
     else if (r.eet.status === 'pending_offline') countPending += 1;
+    else if (r.eet.status === 'expired_offline') countExpired += 1;
     else countNoEet += 1;
 
     if (r.printedAt) countPrinted += 1;
@@ -203,7 +252,12 @@ export async function generateAccountingExcelBuffer(params: {
   ]);
   sheetSummary.addRow(['Filtr — Způsob platby:', paymentFilterLabelCs(filters?.paymentMethod)]);
   sheetSummary.addRow(['Filtr — Prostředí EET:', eetEnvFilterLabelCs(filters?.eetEnvironment)]);
+  sheetSummary.addRow(['Filtr — Stav EET:', eetStatusFilterLabelCs(filters?.eetStatus)]);
   sheetSummary.addRow(['Filtr — Tisk účtenky:', printedFilterLabelCs(filters?.printed)]);
+  sheetSummary.addRow([
+    'Filtr — Časové rozpětí:',
+    dateRangeFilterLabelCs(filters?.dateFrom, filters?.dateTo),
+  ]);
   sheetSummary.addRow(['Počet vyexportovaných dokladů:', receipts.length]);
   sheetSummary.addRow([]);
 
@@ -230,6 +284,7 @@ export async function generateAccountingExcelBuffer(params: {
   sheetSummary.addRow(['Odesláno ihned online', countImmediate]);
   sheetSummary.addRow(['Vygenerováno offline → doposláno později', countDelayed]);
   sheetSummary.addRow(['Čeká v offline frontě', countPending]);
+  sheetSummary.addRow(['Vypršela 48h lhůta (neodesláno)', countExpired]);
   sheetSummary.addRow(['Neeviduji do EET / Sumární', countNoEet]);
 
   sheetSummary.addRow([]);
@@ -270,7 +325,7 @@ export async function generateAccountingExcelBuffer(params: {
         environment: log.environment === 'production' ? 'Ostré' : 'Playground',
         attemptedAt: formatCsDateTime(log.attemptedAt),
         first: log.firstSubmission ? 'Ano' : 'Ne (opakované)',
-        outcome: log.outcome,
+        outcome: eetOutcomeCs(log.outcome),
         fik: log.fik ?? '',
         message: log.message,
       });

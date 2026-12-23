@@ -7,7 +7,11 @@ import type {
   CategorySummary,
   CustomerProfile,
   DaySummary,
+  EetCommunicationItem,
+  EetCommunicationOutcomeFilter,
+  EetCommunicationsResponse,
   EetEnvironment,
+  EetEnvironmentFilter,
   ProductItem,
   ReceiptDetail,
   ReceiptFilters,
@@ -909,10 +913,21 @@ class ServerRepository {
         return false;
       }
     }
+    if (filters.eetStatus && filters.eetStatus !== 'all') {
+      if (r.eet?.status !== filters.eetStatus) {
+        return false;
+      }
+    }
     if (filters.printed === 'printed' && !r.printedAt) {
       return false;
     }
     if (filters.printed === 'unprinted' && Boolean(r.printedAt)) {
+      return false;
+    }
+    if (filters.dateFrom && r.saleDate < filters.dateFrom) {
+      return false;
+    }
+    if (filters.dateTo && r.saleDate > filters.dateTo) {
       return false;
     }
     return true;
@@ -945,6 +960,7 @@ class ServerRepository {
           eetImmediateCount: 0,
           eetDelayedCount: 0,
           eetPendingCount: 0,
+          eetExpiredCount: 0,
           nonEetCount: 0,
           summaryOnlyCount: 0,
         };
@@ -965,6 +981,7 @@ class ServerRepository {
       if (r.eet.status === 'sent_immediate') summary.eetImmediateCount += 1;
       else if (r.eet.status === 'sent_delayed') summary.eetDelayedCount += 1;
       else if (r.eet.status === 'pending_offline') summary.eetPendingCount += 1;
+      else if (r.eet.status === 'expired_offline') summary.eetExpiredCount += 1;
       else summary.nonEetCount += 1;
     }
 
@@ -1081,6 +1098,95 @@ class ServerRepository {
     return this.state.receipts
       .filter((r) => r.customerId === customerId && r.eet.status === 'pending_offline')
       .map(({ customerId: _cid, ...detail }) => detail);
+  }
+
+  listEetCommunications(params: {
+    customerId: string;
+    outcome?: EetCommunicationOutcomeFilter;
+    environment?: EetEnvironmentFilter;
+    search?: string;
+    limit: number;
+    offset: number;
+  }): EetCommunicationsResponse {
+    const q = (params.search ?? '').trim().toLowerCase();
+    const allLogs: EetCommunicationItem[] = [];
+    let pendingQueueCount = 0;
+
+    const summary = {
+      totalAttempts: 0,
+      sentImmediate: 0,
+      sentDelayed: 0,
+      failedOrQueued: 0,
+      expired: 0,
+      pendingQueueCount: 0,
+    };
+
+    for (const r of this.state.receipts) {
+      if (r.customerId !== params.customerId) continue;
+      if (r.eet.status === 'pending_offline') pendingQueueCount += 1;
+      const txs = r.eet.transmissions ?? [];
+      txs.forEach((tx, idx) => {
+        summary.totalAttempts += 1;
+        if (tx.outcome === 'sent_immediate') summary.sentImmediate += 1;
+        else if (tx.outcome === 'sent_delayed') summary.sentDelayed += 1;
+        else if (tx.outcome === 'expired') summary.expired += 1;
+        else summary.failedOrQueued += 1;
+
+        allLogs.push({
+          id: tx.id,
+          receiptId: r.id,
+          receiptNumber: r.receiptNumber,
+          registerName: r.registerName || r.idPokl,
+          receiptCreatedAt: r.createdAt,
+          totalAmount: r.totalAmount,
+          receiptEetStatus: r.eet.status,
+          receiptGeneratedOfflineAt: r.eet.generatedOfflineAt,
+          receiptSentAt: r.eet.sentAt,
+          attemptedAt: tx.attemptedAt,
+          attemptNumber: idx + 1,
+          totalAttempts: txs.length,
+          environment: tx.environment === 'production' ? 'production' : 'playground',
+          outcome: tx.outcome,
+          firstSubmission: tx.firstSubmission,
+          fik: tx.fik,
+          bkp: r.eet.bkp,
+          message: tx.message,
+        });
+      });
+    }
+
+    summary.pendingQueueCount = pendingQueueCount;
+
+    const filtered = allLogs
+      .filter((item) => {
+        if (params.outcome && params.outcome !== 'all' && item.outcome !== params.outcome) {
+          return false;
+        }
+        if (
+          params.environment &&
+          params.environment !== 'all' &&
+          item.environment !== params.environment
+        ) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          item.receiptNumber.toLowerCase().includes(q) ||
+          item.registerName.toLowerCase().includes(q) ||
+          item.message.toLowerCase().includes(q) ||
+          (item.fik ?? '').toLowerCase().includes(q) ||
+          (item.bkp ?? '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => b.attemptedAt.localeCompare(a.attemptedAt));
+
+    const items = filtered.slice(params.offset, params.offset + params.limit);
+    return {
+      items,
+      total: filtered.length,
+      hasMore: params.offset + items.length < filtered.length,
+      summary,
+    };
   }
 
   listReceiptsForMonthRange(

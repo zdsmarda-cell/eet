@@ -3,7 +3,10 @@ import type {
   CategorySummary,
   CustomerProfile,
   DaySummary,
+  EetCommunicationOutcomeFilter,
+  EetCommunicationsResponse,
   EetEnvironment,
+  EetEnvironmentFilter,
   ProductItem,
   ReceiptDetail,
   ReceiptFilters,
@@ -168,6 +171,14 @@ export interface DataStore {
     filters?: Partial<ReceiptFilters>;
   }): Promise<{ items: ReceiptListItem[]; total: number; hasMore: boolean }>;
   listPendingEetReceipts(customerId: string): Promise<ReceiptDetail[]>;
+  listEetCommunications(params: {
+    customerId: string;
+    outcome?: EetCommunicationOutcomeFilter;
+    environment?: EetEnvironmentFilter;
+    search?: string;
+    limit: number;
+    offset: number;
+  }): Promise<EetCommunicationsResponse>;
   listReceiptsForMonthRange(
     customerId: string,
     fromMonth: string,
@@ -239,6 +250,7 @@ const localJsonStore: DataStore = {
   listReceiptsByDate: async (params) => localRepo.listReceiptsByDate(params),
   listRecentReceipts: async (params) => localRepo.listRecentReceipts(params),
   listPendingEetReceipts: async (customerId) => localRepo.listPendingEetReceipts(customerId),
+  listEetCommunications: async (params) => localRepo.listEetCommunications(params),
   listReceiptsForMonthRange: async (customerId, fromMonth, toMonth, filters) =>
     localRepo.listReceiptsForMonthRange(customerId, fromMonth, toMonth, filters),
 };

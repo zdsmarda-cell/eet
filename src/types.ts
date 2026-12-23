@@ -18,6 +18,7 @@ export type EetDeliveryStatus =
   | 'sent_immediate'
   | 'sent_delayed'
   | 'pending_offline'
+  | 'expired_offline'
   | 'not_registered';
 
 export interface RegisterItem {
@@ -115,7 +116,7 @@ export interface VatSummaryRow {
 export interface EetTransmissionLog {
   id: string;
   attemptedAt: string;
-  outcome: 'sent_immediate' | 'sent_delayed' | 'queued_offline' | 'failed';
+  outcome: 'sent_immediate' | 'sent_delayed' | 'queued_offline' | 'failed' | 'expired';
   firstSubmission: boolean;
   environment: EetEnvironment;
   fik?: string;
@@ -223,6 +224,7 @@ export interface DaySummary {
   eetImmediateCount: number;
   eetDelayedCount: number;
   eetPendingCount: number;
+  eetExpiredCount: number;
   nonEetCount: number;
   summaryOnlyCount: number;
 }
@@ -260,12 +262,66 @@ export type PaymentMethodFilter = 'all' | 'cash' | 'qr';
 
 export type EetEnvironmentFilter = 'all' | 'playground' | 'production';
 
+export type EetStatusFilter =
+  | 'all'
+  | 'sent_immediate'
+  | 'sent_delayed'
+  | 'pending_offline'
+  | 'expired_offline'
+  | 'not_registered';
+
 export type PrintedFilter = 'all' | 'printed' | 'unprinted';
 
 export interface ReceiptFilters {
   paymentMethod: PaymentMethodFilter;
   eetEnvironment: EetEnvironmentFilter;
+  eetStatus: EetStatusFilter;
   printed: PrintedFilter;
+  dateFrom: string; // YYYY-MM-DD or '' for unbounded
+  dateTo: string; // YYYY-MM-DD or '' for unbounded
+}
+
+export type EetCommunicationOutcomeFilter =
+  | 'all'
+  | 'sent_immediate'
+  | 'sent_delayed'
+  | 'queued_offline'
+  | 'failed'
+  | 'expired';
+
+export interface EetCommunicationItem {
+  id: string;
+  receiptId: string;
+  receiptNumber: string;
+  registerName: string;
+  receiptCreatedAt: string;
+  totalAmount: number | null;
+  receiptEetStatus: EetDeliveryStatus;
+  receiptGeneratedOfflineAt?: string;
+  receiptSentAt?: string;
+  attemptedAt: string;
+  attemptNumber: number;
+  totalAttempts: number;
+  environment: EetEnvironment;
+  outcome: EetTransmissionLog['outcome'];
+  firstSubmission: boolean;
+  fik?: string;
+  bkp?: string;
+  message: string;
+}
+
+export interface EetCommunicationsResponse {
+  items: EetCommunicationItem[];
+  total: number;
+  hasMore: boolean;
+  summary: {
+    totalAttempts: number;
+    sentImmediate: number;
+    sentDelayed: number;
+    failedOrQueued: number;
+    expired: number;
+    pendingQueueCount: number;
+  };
 }
 
 export type AppTab = 'pos' | 'admin' | 'catalog' | 'settings';

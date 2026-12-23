@@ -31,7 +31,40 @@ export const EET_ENDPOINTS: Record<EetEnvironment, string> = {
 };
 
 export const EET_SOAP_ACTION = 'http://fs.gov.cz/eet/OdeslaniTrzby';
-const EET_REQUEST_TIMEOUT_MS = 8000;
+/** Immediate submission on payment save waits max 2 seconds before falling back to offline print. */
+export const EET_IMMEDIATE_TIMEOUT_MS = 2000;
+/** Background/manual retries and connection diagnostics may wait up to 8 seconds. */
+export const EET_RETRY_TIMEOUT_MS = 8000;
+/** Czech EET statutory deadline: offline receipts older than 48 hours (2 days) must never be resent. */
+export const EET_OFFLINE_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+
+export function isReceiptEetExpired(createdAt: string, nowMs = Date.now()): boolean {
+  const createdMs = Date.parse(createdAt);
+  if (!Number.isFinite(createdMs)) return false;
+  return nowMs - createdMs > EET_OFFLINE_MAX_AGE_MS;
+}
+
+export function markReceiptEetExpired(
+  existingRecord: EetRecord,
+  nowIso = new Date().toISOString()
+): EetRecord {
+  const reason =
+    'Překročena zákonná 48hodinová lhůta (2 dny) pro doposlání do EET — účtenka byla vyřazena z fronty a již se neodesílá.';
+  const logEntry: EetTransmissionLog = {
+    id: `tx-${crypto.randomUUID().slice(0, 8)}`,
+    attemptedAt: nowIso,
+    environment: existingRecord.environment,
+    outcome: 'expired',
+    firstSubmission: false,
+    message: reason,
+  };
+  return {
+    ...existingRecord,
+    status: 'expired_offline',
+    lastError: reason,
+    transmissions: [...(existingRecord.transmissions ?? []), logEntry],
+  };
+}
 
 export interface EetConnectionTestResult {
   ok: boolean;
@@ -279,10 +312,11 @@ function buildStructuredData(params: {
 
 async function postSoapToEet(
   targetUrl: string,
-  soapEnvelopeXml: string
+  soapEnvelopeXml: string,
+  timeoutMs: number
 ): Promise<{ httpStatus: number; responseText: string }> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), EET_REQUEST_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(targetUrl, {
       method: 'POST',
@@ -393,7 +427,11 @@ export async function testEetConnection(params: {
   });
 
   try {
-    const { httpStatus, responseText } = await postSoapToEet(endpoint, soapEnvelopeXml);
+    const { httpStatus, responseText } = await postSoapToEet(
+      endpoint,
+      soapEnvelopeXml,
+      EET_RETRY_TIMEOUT_MS
+    );
     const parsed = parseEetV4SoapResponse(responseText);
     const warnings = parsed.warnings.map((w) => `Varování ${w.code}: ${w.message}`);
 
@@ -434,7 +472,7 @@ export async function testEetConnection(params: {
       endpoint,
       environment: env,
       message: isAbort
-        ? `Časový limit spojení vypršel (${EET_REQUEST_TIMEOUT_MS / 1000} s) při volání ${endpoint}.`
+        ? `Časový limit spojení vypršel (${EET_RETRY_TIMEOUT_MS / 1000} s) při volání ${endpoint}.`
         : `Nepodařilo se spojit se serverem Finanční správy (${endpoint}): ${err instanceof Error ? err.message : 'neznámá chyba sítě'}.`,
       certificateSubject: parsedCert.subjectCn || undefined,
       certificateIssuer: parsedCert.issuerCn || undefined,
@@ -597,6 +635,10 @@ export async function processServerEetSubmission(params: {
     };
   }
 
+  if (!firstSubmission && existingRecord && isReceiptEetExpired(createdAt)) {
+    return markReceiptEetExpired(existingRecord, nowIso);
+  }
+
   const attempts = (existingRecord?.attempts ?? 0) + 1;
   const prevLogs: EetTransmissionLog[] = existingRecord?.transmissions ?? [];
 
@@ -751,8 +793,14 @@ export async function processServerEetSubmission(params: {
   const certSubject = parsedCert.subjectCn || register.certificateFileName || 'Pokladní certifikát';
   const wasPreviouslyOffline = Boolean(existingRecord?.generatedOfflineAt) || !firstSubmission;
 
+  const timeoutMs = firstSubmission ? EET_IMMEDIATE_TIMEOUT_MS : EET_RETRY_TIMEOUT_MS;
+
   try {
-    const { httpStatus, responseText } = await postSoapToEet(targetEndpoint, soapEnvelopeXml);
+    const { httpStatus, responseText } = await postSoapToEet(
+      targetEndpoint,
+      soapEnvelopeXml,
+      timeoutMs
+    );
     const parsed = parseEetV4SoapResponse(responseText);
 
     const jsonLog = buildEetJsonPayload({
@@ -824,7 +872,9 @@ export async function processServerEetSubmission(params: {
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
     const errMsg = isAbort
-      ? `Spojení s Finanční správou (${targetEndpoint}) vypršelo po ${EET_REQUEST_TIMEOUT_MS / 1000} s — uloženo do offline fronty k doposlání.`
+      ? firstSubmission
+        ? `Odezva Finanční správy (${targetEndpoint}) překročila limit ${timeoutMs / 1000} s — účtenka vystavena v offline režimu a zařazena do fronty k doposlání.`
+        : `Spojení s Finanční správou (${targetEndpoint}) vypršelo po ${timeoutMs / 1000} s — zůstává ve frontě k doposlání.`
       : `Chyba spojení s Finanční správou (${targetEndpoint}): ${err instanceof Error ? err.message : 'síťová chyba'} — uloženo do offline fronty.`;
     const jsonLog = buildEetJsonPayload({
       sentToEet: true,

@@ -36,7 +36,7 @@ import { CatalogView } from './components/CatalogView';
 import { SettingsView } from './components/SettingsView';
 import { ThermalReceiptView } from './components/ThermalReceiptView';
 import { PrinterModal } from './components/PrinterModal';
-import { DEFAULT_RECEIPT_FILTERS } from './components/ReceiptFiltersPanel';
+import { createDefaultReceiptFilters } from './components/ReceiptFiltersPanel';
 
 const ACTIVE_TAB_KEY = 'trhkasa_active_tab_v1';
 
@@ -72,9 +72,9 @@ export default function App() {
 
   const [catalogRevision, setCatalogRevision] = useState(0);
   const [dataRevision, setDataRevision] = useState(0);
-  const [receiptFilters, setReceiptFilters] = useState<ReceiptFilters>({
-    ...DEFAULT_RECEIPT_FILTERS,
-  });
+  const [receiptFilters, setReceiptFilters] = useState<ReceiptFilters>(() =>
+    createDefaultReceiptFilters()
+  );
 
   const [selectedReceipt, setSelectedReceipt] = useState<ReceiptDetail | null>(null);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
@@ -107,7 +107,7 @@ export default function App() {
         setImpersonatingAdmin(null);
         setTokenExpiresAt(null);
         setSelectedReceipt(null);
-        setReceiptFilters({ ...DEFAULT_RECEIPT_FILTERS });
+        setReceiptFilters(createDefaultReceiptFilters());
         showToast('Platnost JWT relace vypršela. Přihlaste se prosím znovu.');
       },
     });
@@ -156,7 +156,7 @@ export default function App() {
       setTokenExpiresAt(session.expiresAt);
       setPrinterLastError(null);
       setActiveTab('pos');
-      setReceiptFilters({ ...DEFAULT_RECEIPT_FILTERS });
+      setReceiptFilters(createDefaultReceiptFilters());
       setCatalogRevision((r) => r + 1);
       setDataRevision((r) => r + 1);
       if (session.customer.role !== 'admin') {
@@ -183,7 +183,7 @@ export default function App() {
         setPrinterLastError(null);
         setActiveTab('admin');
         setSelectedReceipt(null);
-        setReceiptFilters({ ...DEFAULT_RECEIPT_FILTERS });
+        setReceiptFilters(createDefaultReceiptFilters());
         setCatalogRevision((r) => r + 1);
         setDataRevision((r) => r + 1);
         await loadRegisters();
@@ -206,7 +206,7 @@ export default function App() {
       }
       setImpersonatingAdmin(null);
       setSelectedReceipt(null);
-      setReceiptFilters({ ...DEFAULT_RECEIPT_FILTERS });
+      setReceiptFilters(createDefaultReceiptFilters());
       setRegisters([]);
       setPrinterLastError(null);
       showToast('Návrat do administrátorského přehledu uživatelů.');
@@ -223,7 +223,7 @@ export default function App() {
       setRegisters([]);
       setTokenExpiresAt(null);
       setSelectedReceipt(null);
-      setReceiptFilters({ ...DEFAULT_RECEIPT_FILTERS });
+      setReceiptFilters(createDefaultReceiptFilters());
       setPrinterLastError(null);
       showToast(typeof reason === 'string' && reason ? reason : 'Odhlášeno.');
     },

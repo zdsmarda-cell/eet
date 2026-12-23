@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Clock,
   Code2,
@@ -18,6 +19,7 @@ import {
 import type { CustomerProfile, PrinterConnectionState, ReceiptDetail } from '../types';
 import {
   eetDeliveryStatusLabel,
+  eetOutcomeLabel,
   formatCzechAddress,
   formatCzkFixed,
   formatDateTimeCs,
@@ -56,6 +58,7 @@ export function ThermalReceiptView({
     'xml',
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [downloadedKey, setDownloadedKey] = useState<string | null>(null);
 
   const showPaymentQr = receipt.paymentMethod === 'qr' && Boolean(receipt.spaydPayload);
   const [zoomedQr, setZoomedQr] = useState<{ title: string; payload: string } | null>(null);
@@ -107,19 +110,63 @@ export function ThermalReceiptView({
     }
   };
 
-  const handleDownloadPayload = (content: string, suffix: string, ext: 'xml' | 'json') => {
-    const mime = ext === 'xml' ? 'application/xml;charset=utf-8' : 'application/json;charset=utf-8';
-    const blob = new Blob([content], { type: mime });
+  const handleDownloadPayload = (
+    content: string,
+    suffix: string,
+    ext: 'xml' | 'json',
+    key: string
+  ) => {
+    const safeNumber = receipt.receiptNumber.replace(/[^A-Za-z0-9_-]/g, '_') || receipt.id;
+    const filename = `eet-${safeNumber}-${suffix}.${ext}`;
+    const blob = new Blob([content], { type: 'application/octet-stream' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    const safeNumber = receipt.receiptNumber.replace(/[^A-Za-z0-9_-]/g, '_');
     link.href = url;
-    link.download = `eet-${safeNumber}-${suffix}.${ext}`;
+    link.download = filename;
+    link.style.display = 'none';
+    link.rel = 'noopener';
     document.body.appendChild(link);
     link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => {
+      link.remove();
+      URL.revokeObjectURL(url);
+    }, 60_000);
+    setDownloadedKey(key);
+    window.setTimeout(() => {
+      setDownloadedKey((current) => (current === key ? null : current));
+    }, 2500);
   };
+
+  const sd = receipt.eet.structuredData;
+  const displayXmlPayload =
+    receipt.eet.xmlPayload ??
+    [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      `<!-- Rekonstruovaný náhled EET v4.1 pro doklad ${receipt.receiptNumber} -->`,
+      '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:eet="http://fs.gov.cz/eet/schema/v4">',
+      '  <soapenv:Body>',
+      '    <eet:Trzba>',
+      `      <eet:Hlavicka dat_odesl="${sd?.datTrzby ?? receipt.createdAt}" prvni_zaslani="${sd?.prvniZaslani === false ? 'false' : 'true'}" overeni="false"/>`,
+      `      <eet:Data eic_popl="${sd?.dicPopl ?? ''}" id_jednotky="${sd?.idProvoz ?? receipt.idProvoz}" id_pokl="${sd?.idPokl ?? receipt.idPokl}" porad_cis="${sd?.poradCis ?? receipt.receiptNumber}" dat_trzby="${sd?.datTrzby ?? receipt.createdAt}" celk_trzba="${sd?.celkTrzba ?? (receipt.totalAmount !== null ? receipt.totalAmount.toFixed(2) : '0.00')}"/>`,
+      '    </eet:Trzba>',
+      '  </soapenv:Body>',
+      '</soapenv:Envelope>',
+    ].join('\n');
+
+  const displayJsonPayload =
+    receipt.eet.jsonPayload ??
+    JSON.stringify(
+      {
+        receiptNumber: receipt.receiptNumber,
+        environment: receipt.eet.environment,
+        status: receipt.eet.status,
+        fik: receipt.eet.fik,
+        bkp: receipt.eet.bkp,
+        structuredData: receipt.eet.structuredData,
+      },
+      null,
+      2
+    );
 
   const effectiveEetTab: 'xml' | 'json' | 'response' | 'history' =
     eetPayloadTab === 'response' && !receipt.eet.responseXml ? 'xml' : eetPayloadTab;
@@ -364,8 +411,16 @@ export function ThermalReceiptView({
                     </div>
                   ) : (
                     <div>
-                      <div className="font-semibold text-amber-800">
-                        FIK nepřidělen (offline fronta)
+                      <div
+                        className={`font-semibold ${
+                          receipt.eet.status === 'expired_offline'
+                            ? 'text-rose-800'
+                            : 'text-amber-800'
+                        }`}
+                      >
+                        {receipt.eet.status === 'expired_offline'
+                          ? 'FIK nepřidělen (vypršela 48h lhůta)'
+                          : 'FIK nepřidělen (offline fronta)'}
                       </div>
                       {receipt.eet.pkp && (
                         <>
@@ -373,6 +428,24 @@ export function ThermalReceiptView({
                           <div className="break-all text-[9px]">{receipt.eet.pkp}</div>
                         </>
                       )}
+                    </div>
+                  )}
+                  {receipt.eet.generatedOfflineAt && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Vystaveno offline:</span>
+                      <span>{formatDateTimeCs(receipt.eet.generatedOfflineAt)}</span>
+                    </div>
+                  )}
+                  {receipt.eet.sentAt && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">
+                        {receipt.eet.status === 'sent_delayed'
+                          ? 'Doposláno do EET:'
+                          : 'Odesláno do EET:'}
+                      </span>
+                      <span className="font-semibold text-slate-950">
+                        {formatDateTimeCs(receipt.eet.sentAt)}
+                      </span>
                     </div>
                   )}
                   {receipt.eet.bkp && (
@@ -396,6 +469,45 @@ export function ThermalReceiptView({
               customer.paperWidth === 80 ? 'max-w-[380px]' : 'max-w-[310px]'
             }`}
           />
+
+          {/* Clear explanation when receipt is waiting in the EET queue */}
+          {receipt.eet.status === 'pending_offline' && (
+            <div className="mx-auto mt-3 max-w-[380px] rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div className="space-y-1">
+                  <div className="font-semibold">
+                    Čeká ve frontě EET (
+                    {receipt.eet.environment === 'production' ? 'Ostré' : 'Playground'})
+                  </div>
+                  {receipt.eet.lastError && (
+                    <p className="leading-relaxed text-amber-900">{receipt.eet.lastError}</p>
+                  )}
+                  <p className="text-[11px] text-amber-800">
+                    Automatická úloha zkouší frontu doposílat každých 60 sekund po dobu nejvýše 48
+                    hodin (2 dny) od vystavení, nebo můžete kliknout na „Doposlat EET“ níže.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Clear explanation when receipt exceeded the 48-hour statutory deadline */}
+          {receipt.eet.status === 'expired_offline' && (
+            <div className="mx-auto mt-3 max-w-[380px] rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-950">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
+                <div className="space-y-1">
+                  <div className="font-semibold">
+                    Vyřazeno z fronty EET — vypršela 48hodinová lhůta (2 dny)
+                  </div>
+                  {receipt.eet.lastError && (
+                    <p className="leading-relaxed text-rose-900">{receipt.eet.lastError}</p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* EET Structured XML, JSON, Response & Audit Timeline Inspector */}
           {inspectorTab === 'eet' && (
@@ -461,91 +573,83 @@ export function ThermalReceiptView({
 
               {effectiveEetTab === 'xml' && (
                 <div>
-                  {receipt.eet.xmlPayload ? (
-                    <>
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-slate-500">
-                          SOAP 1.1 / EET v3 XML ({receipt.eet.xmlPayload.length} znaků)
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleCopyPayload(receipt.eet.xmlPayload!, 'xml')}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                          >
-                            {copiedKey === 'xml' ? (
-                              <Check className="h-3 w-3 text-teal-700" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                            <span>{copiedKey === 'xml' ? 'Zkopírováno' : 'Kopírovat'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleDownloadPayload(receipt.eet.xmlPayload!, 'request', 'xml')
-                            }
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                          >
-                            <Download className="h-3 w-3" />
-                            <span>.xml</span>
-                          </button>
-                        </div>
-                      </div>
-                      <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-950 p-2.5 font-mono text-[10px] leading-relaxed text-slate-200">
-                        {receipt.eet.xmlPayload}
-                      </pre>
-                    </>
-                  ) : (
-                    <p className="text-slate-500">
-                      Pro tento starší doklad nebyl XML záznam uložen.
-                    </p>
-                  )}
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500">
+                      SOAP 1.1 / EET v4.1 XML ({displayXmlPayload.length} znaků)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyPayload(displayXmlPayload, 'xml')}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        {copiedKey === 'xml' ? (
+                          <Check className="h-3 w-3 text-teal-700" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        <span>{copiedKey === 'xml' ? 'Zkopírováno' : 'Kopírovat'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleDownloadPayload(displayXmlPayload, 'request', 'xml', 'xml')
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        {downloadedKey === 'xml' ? (
+                          <Check className="h-3 w-3 text-teal-700" />
+                        ) : (
+                          <Download className="h-3 w-3" />
+                        )}
+                        <span>{downloadedKey === 'xml' ? 'Staženo' : '.xml'}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-950 p-2.5 font-mono text-[10px] leading-relaxed text-slate-200">
+                    {displayXmlPayload}
+                  </pre>
                 </div>
               )}
 
               {effectiveEetTab === 'json' && (
                 <div>
-                  {receipt.eet.jsonPayload ? (
-                    <>
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-slate-500">
-                          Strukturovaný JSON ({receipt.eet.jsonPayload.length} znaků)
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleCopyPayload(receipt.eet.jsonPayload!, 'json')}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                          >
-                            {copiedKey === 'json' ? (
-                              <Check className="h-3 w-3 text-teal-700" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                            <span>{copiedKey === 'json' ? 'Zkopírováno' : 'Kopírovat'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleDownloadPayload(receipt.eet.jsonPayload!, 'payload', 'json')
-                            }
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                          >
-                            <Download className="h-3 w-3" />
-                            <span>.json</span>
-                          </button>
-                        </div>
-                      </div>
-                      <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-950 p-2.5 font-mono text-[10px] leading-relaxed text-emerald-200">
-                        {receipt.eet.jsonPayload}
-                      </pre>
-                    </>
-                  ) : (
-                    <p className="text-slate-500">
-                      Pro tento starší doklad nebyl JSON záznam uložen.
-                    </p>
-                  )}
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500">
+                      Strukturovaný JSON ({displayJsonPayload.length} znaků)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyPayload(displayJsonPayload, 'json')}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        {copiedKey === 'json' ? (
+                          <Check className="h-3 w-3 text-teal-700" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        <span>{copiedKey === 'json' ? 'Zkopírováno' : 'Kopírovat'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleDownloadPayload(displayJsonPayload, 'payload', 'json', 'json')
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        {downloadedKey === 'json' ? (
+                          <Check className="h-3 w-3 text-teal-700" />
+                        ) : (
+                          <Download className="h-3 w-3" />
+                        )}
+                        <span>{downloadedKey === 'json' ? 'Staženo' : '.json'}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-950 p-2.5 font-mono text-[10px] leading-relaxed text-emerald-200">
+                    {displayJsonPayload}
+                  </pre>
                 </div>
               )}
 
@@ -571,16 +675,25 @@ export function ThermalReceiptView({
                       <button
                         type="button"
                         onClick={() =>
-                          handleDownloadPayload(receipt.eet.responseXml!, 'response', 'xml')
+                          handleDownloadPayload(
+                            receipt.eet.responseXml!,
+                            'response',
+                            'xml',
+                            'response'
+                          )
                         }
                         className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                       >
-                        <Download className="h-3 w-3" />
-                        <span>.xml</span>
+                        {downloadedKey === 'response' ? (
+                          <Check className="h-3 w-3 text-teal-700" />
+                        ) : (
+                          <Download className="h-3 w-3" />
+                        )}
+                        <span>{downloadedKey === 'response' ? 'Staženo' : '.xml'}</span>
                       </button>
                     </div>
                   </div>
-                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-950 p-2.5 font-mono text-[10px] leading-relaxed text-sky-200">
+                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-950 p-2.5 font-mono text-[10px] leading-relaxed text-amber-100">
                     {receipt.eet.responseXml}
                   </pre>
                 </div>
@@ -592,19 +705,28 @@ export function ThermalReceiptView({
                     <p className="text-slate-500">Tento doklad nebyl odesílán do EET.</p>
                   ) : (
                     <ul className="space-y-2 border-t border-slate-100 pt-2">
-                      {receipt.eet.transmissions.map((tx) => (
-                        <li key={tx.id} className="space-y-0.5">
-                          <div className="flex items-center justify-between font-mono text-[11px]">
+                      {receipt.eet.transmissions.map((tx, idx) => (
+                        <li key={tx.id} className="space-y-0.5 rounded-lg bg-slate-50 p-2">
+                          <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[11px]">
                             <span className="inline-flex items-center gap-1 font-semibold text-slate-900">
                               <Clock className="h-3 w-3 text-teal-700" />
-                              {formatDateTimeCs(tx.attemptedAt)}
+                              #{idx + 1} · {formatDateTimeCs(tx.attemptedAt)}
                             </span>
-                            <span className="text-slate-500">
+                            <span
+                              className={`font-sans text-[10px] font-semibold ${
+                                tx.outcome === 'sent_immediate' || tx.outcome === 'sent_delayed'
+                                  ? 'text-teal-700'
+                                  : tx.outcome === 'expired' || tx.outcome === 'failed'
+                                    ? 'text-rose-700'
+                                    : 'text-amber-700'
+                              }`}
+                            >
+                              {eetOutcomeLabel(tx.outcome)} ·{' '}
                               {tx.environment === 'production' ? 'Ostré' : 'Playground'} ·{' '}
                               {tx.firstSubmission ? '1. pokus' : 'Doposlání'}
                             </span>
                           </div>
-                          <div className="text-slate-600">{tx.message}</div>
+                          <div className="text-slate-700">{tx.message}</div>
                         </li>
                       ))}
                     </ul>

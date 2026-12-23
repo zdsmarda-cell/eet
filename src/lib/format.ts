@@ -87,9 +87,28 @@ export function eetDeliveryStatusLabel(status: EetDeliveryStatus): string {
     case 'sent_delayed':
       return 'Offline → doposláno';
     case 'pending_offline':
-      return 'Čeká offline';
+      return 'Čeká ve frontě';
+    case 'expired_offline':
+      return 'Vypršela 48h lhůta';
     case 'not_registered':
       return 'Bez EET';
+  }
+}
+
+export function eetOutcomeLabel(
+  outcome: 'sent_immediate' | 'sent_delayed' | 'queued_offline' | 'failed' | 'expired'
+): string {
+  switch (outcome) {
+    case 'sent_immediate':
+      return 'Odesláno ihned';
+    case 'sent_delayed':
+      return 'Doposláno z fronty';
+    case 'queued_offline':
+      return 'Uloženo do fronty';
+    case 'failed':
+      return 'Chyba odeslání';
+    case 'expired':
+      return 'Vyřazeno (> 48 h)';
   }
 }
 

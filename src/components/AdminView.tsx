@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Building2,
   CheckCircle2,
@@ -58,6 +59,7 @@ import {
   type FieldErrors,
 } from '../lib/validation';
 import { CzechBankAccountFields } from './CzechBankAccountFields';
+import { EetCommunicationsSection } from './EetCommunicationsSection';
 import {
   countActiveReceiptFilters,
   describeActiveReceiptFilters,
@@ -95,7 +97,7 @@ interface AdminViewProps {
   onToast: (msg: string) => void;
 }
 
-type AdminSection = 'sales' | 'registers' | 'company';
+type AdminSection = 'sales' | 'eet_log' | 'registers' | 'company';
 type CompanyField = 'stallName' | 'ico' | 'eetCustomUrl';
 type RegisterField =
   | 'name'
@@ -147,7 +149,14 @@ export function AdminView({
   const [section, setSectionState] = useState<AdminSection>(() => {
     try {
       const saved = window.sessionStorage.getItem('trhkasa_admin_section_v1');
-      if (saved === 'sales' || saved === 'registers' || saved === 'company') return saved;
+      if (
+        saved === 'sales' ||
+        saved === 'eet_log' ||
+        saved === 'registers' ||
+        saved === 'company'
+      ) {
+        return saved;
+      }
     } catch {
       // ignore
     }
@@ -273,7 +282,10 @@ export function AdminView({
   const {
     paymentMethod: filterPayment,
     eetEnvironment: filterEetEnv,
+    eetStatus: filterEetStatus,
     printed: filterPrinted,
+    dateFrom: filterDateFrom,
+    dateTo: filterDateTo,
   } = receiptFilters;
 
   const fetchDays = useCallback(async () => {
@@ -283,7 +295,10 @@ export function AdminView({
       const res = await apiClient.getDaySummaries(selectedMonth, {
         paymentMethod: filterPayment,
         eetEnvironment: filterEetEnv,
+        eetStatus: filterEetStatus,
         printed: filterPrinted,
+        dateFrom: filterDateFrom,
+        dateTo: filterDateTo,
       });
       if (reqId !== daysReqIdRef.current) return;
       setDays(res.days);
@@ -300,7 +315,16 @@ export function AdminView({
         setLoadingDays(false);
       }
     }
-  }, [selectedMonth, filterPayment, filterEetEnv, filterPrinted, onToast]);
+  }, [
+    selectedMonth,
+    filterPayment,
+    filterEetEnv,
+    filterEetStatus,
+    filterPrinted,
+    filterDateFrom,
+    filterDateTo,
+    onToast,
+  ]);
 
   useEffect(() => {
     // Invalidate any in-flight per-day requests when month or filters change
@@ -334,7 +358,10 @@ export function AdminView({
           filters: {
             paymentMethod: filterPayment,
             eetEnvironment: filterEetEnv,
+            eetStatus: filterEetStatus,
             printed: filterPrinted,
+            dateFrom: filterDateFrom,
+            dateTo: filterDateTo,
           },
         });
         if (dayReceiptsReqIdRef.current[date] !== reqId) return;
@@ -360,7 +387,15 @@ export function AdminView({
         }));
       }
     },
-    [filterPayment, filterEetEnv, filterPrinted, onToast]
+    [
+      filterPayment,
+      filterEetEnv,
+      filterEetStatus,
+      filterPrinted,
+      filterDateFrom,
+      filterDateTo,
+      onToast,
+    ]
   );
 
   useEffect(() => {
@@ -374,8 +409,11 @@ export function AdminView({
     setBatchResending(true);
     try {
       const res = await apiClient.resendAllPendingEet();
-      if (res.sentCount > 0) {
-        onToast(`Doposláno ${res.sentCount} z ${res.totalPending} offline účtenek do EET.`);
+      const parts: string[] = [];
+      if (res.sentCount > 0) parts.push(`doposláno ${res.sentCount} z ${res.totalPending}`);
+      if (res.expiredCount > 0) parts.push(`vyřazeno po 48 h: ${res.expiredCount}`);
+      if (parts.length > 0) {
+        onToast(`Fronta EET zpracována (${parts.join(', ')}).`);
       } else {
         onToast(
           'Účtenky zůstaly v offline frontě — zkontrolujte offline simulaci nebo certifikát pokladny.'
@@ -583,9 +621,10 @@ export function AdminView({
       immediate: acc.immediate + d.eetImmediateCount,
       delayed: acc.delayed + d.eetDelayedCount,
       pending: acc.pending + d.eetPendingCount,
+      expired: acc.expired + (d.eetExpiredCount ?? 0),
       noEet: acc.noEet + d.nonEetCount,
     }),
-    { amount: 0, receipts: 0, immediate: 0, delayed: 0, pending: 0, noEet: 0 }
+    { amount: 0, receipts: 0, immediate: 0, delayed: 0, pending: 0, expired: 0, noEet: 0 }
   );
 
   return (
@@ -645,15 +684,22 @@ export function AdminView({
         <div className="mt-4 flex items-center gap-1 overflow-x-auto border-t border-slate-100 pt-4">
           {(
             [
-              { id: 'sales', label: 'Tržby & Excel', Icon: FileSpreadsheet },
+              { id: 'sales', label: 'Tržby & Excel', Icon: FileSpreadsheet, badge: 0 },
+              {
+                id: 'eet_log',
+                label: 'Komunikace s EET',
+                Icon: Activity,
+                badge: pendingEetTotal,
+              },
               {
                 id: 'registers',
                 label: `Pokladny & certifikáty (${registers.length})`,
                 Icon: MonitorSmartphone,
+                badge: 0,
               },
-              { id: 'company', label: 'Údaje společnosti & EET', Icon: Building2 },
+              { id: 'company', label: 'Údaje společnosti & EET', Icon: Building2, badge: 0 },
             ] as const
-          ).map(({ id, label, Icon }) => {
+          ).map(({ id, label, Icon, badge }) => {
             const active = section === id;
             return (
               <button
@@ -668,11 +714,30 @@ export function AdminView({
               >
                 <Icon className="h-4 w-4 shrink-0" />
                 <span>{label}</span>
+                {badge > 0 && (
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                      active ? 'bg-amber-400 text-slate-950' : 'bg-amber-600 text-white'
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
       </section>
+
+      {/* ==================== SECTION 1B: EET COMMUNICATIONS LOG ==================== */}
+      {section === 'eet_log' && (
+        <EetCommunicationsSection
+          dataRevision={dataRevision}
+          onOpenReceipt={onOpenReceipt}
+          onDataChanged={onDataChanged}
+          onToast={onToast}
+        />
+      )}
 
       {/* ==================== SECTION 1: SALES, DAILY LAZY HISTORY & EXCEL ==================== */}
       {section === 'sales' && (
@@ -742,7 +807,7 @@ export function AdminView({
                 </div>
               </div>
 
-              <div className="mt-5 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 sm:grid-cols-5">
+              <div className="mt-5 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 sm:grid-cols-6">
                 <div>
                   <div className="text-xs text-slate-500">Celkem za měsíc</div>
                   <div className="mt-0.5 font-mono text-lg font-bold text-slate-950 tabular-nums">
@@ -760,7 +825,7 @@ export function AdminView({
                 </div>
                 <div>
                   <div className="text-xs text-slate-500">Offline → doposláno</div>
-                  <div className="mt-0.5 font-mono text-lg font-bold text-slate-900 tabular-nums">
+                  <div className="mt-0.5 font-mono text-lg font-bold text-indigo-700 tabular-nums">
                     {monthTotals.delayed}
                   </div>
                 </div>
@@ -768,6 +833,12 @@ export function AdminView({
                   <div className="text-xs text-slate-500">Čeká v offline frontě</div>
                   <div className="mt-0.5 font-mono text-lg font-bold text-amber-700 tabular-nums">
                     {monthTotals.pending}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-500">Vypršela 48h lhůta</div>
+                  <div className="mt-0.5 font-mono text-lg font-bold text-rose-700 tabular-nums">
+                    {monthTotals.expired}
                   </div>
                 </div>
                 <div>
@@ -784,7 +855,7 @@ export function AdminView({
                 filters={receiptFilters}
                 onChange={onReceiptFiltersChange}
                 defaultOpen={countActiveReceiptFilters(receiptFilters) > 0}
-                hint="Stejné filtry se uplatní v měsíčním souhrnu, seznamu denních účtenek i ve staženém účetním Excelu (.xlsx)."
+                hint="Stejné filtry (včetně Offline → doposláno později) se uplatní v měsíčním souhrnu, seznamu denních účtenek i ve staženém účetním Excelu (.xlsx)."
               />
             </div>
           </section>
@@ -798,7 +869,8 @@ export function AdminView({
                     Čeká na doposlání do EET: {pendingEetTotal}
                   </div>
                   <p className="text-xs text-amber-800">
-                    Po doposlání se zaznamená přesný čas doručení a přiřazený FIK.
+                    Automatická úloha na pozadí zkouší frontu doposílat každých 60 sekund po dobu
+                    nejvýše 48 hodin (2 dny) od vystavení. Starší doklady se vyřadí a neodesílají.
                   </p>
                 </div>
               </div>
@@ -820,7 +892,19 @@ export function AdminView({
                 <button
                   key={m}
                   type="button"
-                  onClick={() => setSelectedMonth(m)}
+                  onClick={() => {
+                    setSelectedMonth(m);
+                    const outOfMonth =
+                      (receiptFilters.dateFrom && !receiptFilters.dateFrom.startsWith(m)) ||
+                      (receiptFilters.dateTo && !receiptFilters.dateTo.startsWith(m));
+                    if (outOfMonth) {
+                      onReceiptFiltersChange({
+                        ...receiptFilters,
+                        dateFrom: '',
+                        dateTo: '',
+                      });
+                    }
+                  }}
                   className={`min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                     selectedMonth === m
                       ? 'bg-slate-900 text-white'
@@ -844,8 +928,10 @@ export function AdminView({
           ) : days.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">
               <p className="text-sm font-medium text-slate-700">
-                {countActiveReceiptFilters(receiptFilters) > 0
-                  ? `Za měsíc ${formatMonthLabelCs(selectedMonth)} neodpovídají zvoleným filtrům žádné tržby.`
+                {countActiveReceiptFilters(receiptFilters) > 0 ||
+                receiptFilters.dateFrom ||
+                receiptFilters.dateTo
+                  ? `Za měsíc ${formatMonthLabelCs(selectedMonth)} neodpovídají zvoleným filtrům a časovému rozpětí žádné tržby.`
                   : `Za měsíc ${formatMonthLabelCs(selectedMonth)} nejsou evidovány žádné tržby.`}
               </p>
             </div>
@@ -928,7 +1014,8 @@ export function AdminView({
                               { id: 'all', label: 'Vše' },
                               { id: 'sent_immediate', label: 'Odesláno ihned' },
                               { id: 'sent_delayed', label: 'Offline → doposláno' },
-                              { id: 'pending_offline', label: 'Čeká offline' },
+                              { id: 'pending_offline', label: 'Čeká ve frontě' },
+                              { id: 'expired_offline', label: 'Vypršela 48h lhůta' },
                               { id: 'not_registered', label: 'Bez EET' },
                             ] as const
                           ).map((f) => {
@@ -1028,10 +1115,12 @@ export function AdminView({
                                             item.eetStatus === 'sent_immediate'
                                               ? 'font-semibold text-teal-700'
                                               : item.eetStatus === 'sent_delayed'
-                                                ? 'font-semibold text-slate-800'
+                                                ? 'font-semibold text-indigo-700'
                                                 : item.eetStatus === 'pending_offline'
                                                   ? 'font-semibold text-amber-700'
-                                                  : 'text-slate-500'
+                                                  : item.eetStatus === 'expired_offline'
+                                                    ? 'font-semibold text-rose-700'
+                                                    : 'text-slate-500'
                                           }
                                         >
                                           {eetDeliveryStatusLabel(item.eetStatus)}
@@ -1051,17 +1140,22 @@ export function AdminView({
                                           </span>
                                         )}
                                         {item.eetStatus === 'sent_delayed' && (
-                                          <span className="text-slate-500">
-                                            Offline {formatTimeOnlyCs(item.eetGeneratedOfflineAt)} →
-                                            Doposláno {formatTimeOnlyCs(item.eetSentAt)}
+                                          <span className="font-medium text-indigo-800">
+                                            Offline {formatDateTimeCs(item.eetGeneratedOfflineAt ?? item.createdAt)} →
+                                            Doposláno {formatDateTimeCs(item.eetSentAt)}
                                           </span>
                                         )}
                                         {item.eetStatus === 'pending_offline' &&
                                           item.eetGeneratedOfflineAt && (
                                             <span className="text-amber-800">
-                                              Offline od {formatTimeOnlyCs(item.eetGeneratedOfflineAt)}
+                                              Offline od {formatDateTimeCs(item.eetGeneratedOfflineAt)}
                                             </span>
                                           )}
+                                        {item.eetStatus === 'expired_offline' && (
+                                          <span className="text-rose-800">
+                                            Vyřazeno po 48 h (neodesláno)
+                                          </span>
+                                        )}
                                         {item.printedAt ? (
                                           <span className="font-medium text-teal-700">
                                             · Vytištěno

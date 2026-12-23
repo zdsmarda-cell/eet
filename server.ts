@@ -8,11 +8,13 @@ import { createServer as createViteServer } from 'vite';
 import { loadRuntimeConfig, loadTlsCredentials } from './server/config.ts';
 import { createApiApp } from './server/createApp.ts';
 import { createDataStore } from './server/dataStore.ts';
+import { startEetQueueWorker } from './server/eetQueueWorker.ts';
 
 async function startServer() {
   const config = loadRuntimeConfig();
   const store = await createDataStore(config);
   const app = createApiApp(store, config);
+  startEetQueueWorker(store);
 
   if (!config.isProd) {
     const vite = await createViteServer({

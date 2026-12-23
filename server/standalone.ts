@@ -4,11 +4,13 @@ import https from 'node:https';
 import { loadRuntimeConfig, loadTlsCredentials } from './config.ts';
 import { createApiApp } from './createApp.ts';
 import { createDataStore } from './dataStore.ts';
+import { startEetQueueWorker } from './eetQueueWorker.ts';
 
 async function startStandaloneBackend() {
   const config = loadRuntimeConfig();
   const store = await createDataStore(config);
   const app = createApiApp(store, config);
+  startEetQueueWorker(store);
 
   const tls = loadTlsCredentials(config);
   if (tls.warning) {

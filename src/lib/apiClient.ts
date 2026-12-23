@@ -5,8 +5,11 @@ import type {
   CategorySummary,
   CustomerProfile,
   DaySummary,
+  EetCommunicationOutcomeFilter,
+  EetCommunicationsResponse,
   EetConnectionTestResult,
   EetEnvironment,
+  EetEnvironmentFilter,
   PaymentMethod,
   ProductItem,
   ReceiptDetail,
@@ -801,8 +804,17 @@ class ApiClient {
     if (filters.eetEnvironment && filters.eetEnvironment !== 'all') {
       qs.set('eetEnvironment', filters.eetEnvironment);
     }
+    if (filters.eetStatus && filters.eetStatus !== 'all') {
+      qs.set('eetStatus', filters.eetStatus);
+    }
     if (filters.printed && filters.printed !== 'all') {
       qs.set('printed', filters.printed);
+    }
+    if (filters.dateFrom) {
+      qs.set('dateFrom', filters.dateFrom);
+    }
+    if (filters.dateTo) {
+      qs.set('dateTo', filters.dateTo);
     }
   }
 
@@ -866,8 +878,35 @@ class ApiClient {
     return res.receipt;
   }
 
-  async resendAllPendingEet(): Promise<{ totalPending: number; sentCount: number }> {
+  async resendAllPendingEet(): Promise<{
+    totalPending: number;
+    sentCount: number;
+    expiredCount: number;
+  }> {
     return this.request('/api/receipts/resend-all-eet', { method: 'POST' });
+  }
+
+  async getEetCommunications(params?: {
+    outcome?: EetCommunicationOutcomeFilter;
+    environment?: EetEnvironmentFilter;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<EetCommunicationsResponse> {
+    const qs = new URLSearchParams({
+      limit: String(params?.limit ?? 50),
+      offset: String(params?.offset ?? 0),
+    });
+    if (params?.outcome && params.outcome !== 'all') {
+      qs.set('outcome', params.outcome);
+    }
+    if (params?.environment && params.environment !== 'all') {
+      qs.set('environment', params.environment);
+    }
+    if (params?.q && params.q.trim()) {
+      qs.set('q', params.q.trim());
+    }
+    return this.request(`/api/eet/communications?${qs}`);
   }
 
   async stornoReceipt(id: string): Promise<ReceiptDetail> {
@@ -945,13 +984,28 @@ class ApiClient {
     if (filters?.eetEnvironment && filters.eetEnvironment !== 'all') {
       filterSuffixParts.push(filters.eetEnvironment === 'production' ? 'ostre' : 'test');
     }
+    if (filters?.eetStatus && filters.eetStatus !== 'all') {
+      filterSuffixParts.push(filters.eetStatus);
+    }
     if (filters?.printed && filters.printed !== 'all') {
       filterSuffixParts.push(filters.printed === 'printed' ? 'tisteno' : 'netisteno');
     }
+    const periodPart =
+      filters?.dateFrom && filters?.dateTo
+        ? filters.dateFrom === filters.dateTo
+          ? filters.dateFrom
+          : `${filters.dateFrom}_${filters.dateTo}`
+        : `${fromMonth}${toMonth !== fromMonth ? `_${toMonth}` : ''}`;
     const filterSuffix = filterSuffixParts.length > 0 ? `-${filterSuffixParts.join('-')}` : '';
-    a.download = `trhkasa-ucetnictvi-${fromMonth}${toMonth !== fromMonth ? `_${toMonth}` : ''}${filterSuffix}.xlsx`;
+    a.download = `trhkasa-ucetnictvi-${periodPart}${filterSuffix}.xlsx`;
+    a.style.display = 'none';
+    a.rel = 'noopener';
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 60_000);
   }
 }
 

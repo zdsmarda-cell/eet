@@ -283,7 +283,10 @@ export function PosView({
   const {
     paymentMethod: filterPayment,
     eetEnvironment: filterEetEnv,
+    eetStatus: filterEetStatus,
     printed: filterPrinted,
+    dateFrom: filterDateFrom,
+    dateTo: filterDateTo,
   } = receiptFilters;
 
   useEffect(() => {
@@ -291,7 +294,10 @@ export function PosView({
     const activeFilters: ReceiptFilters = {
       paymentMethod: filterPayment,
       eetEnvironment: filterEetEnv,
+      eetStatus: filterEetStatus,
       printed: filterPrinted,
+      dateFrom: filterDateFrom,
+      dateTo: filterDateTo,
     };
     if (!receiptSearch.trim()) {
       void loadRecentReceipts(0, false, '', activeFilters);
@@ -306,7 +312,10 @@ export function PosView({
     receiptSearch,
     filterPayment,
     filterEetEnv,
+    filterEetStatus,
     filterPrinted,
+    filterDateFrom,
+    filterDateTo,
     dataRevision,
     loadRecentReceipts,
   ]);
@@ -1003,11 +1012,15 @@ export function PosView({
                           )}
                           <span
                             className={`text-[11px] font-semibold ${
-                              r.eetStatus === 'sent_immediate' || r.eetStatus === 'sent_delayed'
+                              r.eetStatus === 'sent_immediate'
                                 ? 'text-teal-700'
-                                : r.eetStatus === 'pending_offline'
-                                  ? 'text-amber-700'
-                                  : 'text-slate-400'
+                                : r.eetStatus === 'sent_delayed'
+                                  ? 'text-indigo-700'
+                                  : r.eetStatus === 'pending_offline'
+                                    ? 'text-amber-700'
+                                    : r.eetStatus === 'expired_offline'
+                                      ? 'text-rose-700'
+                                      : 'text-slate-400'
                             }`}
                           >
                             {eetDeliveryStatusLabel(r.eetStatus)}
@@ -1034,6 +1047,11 @@ export function PosView({
                           {r.itemsPreview || `${r.itemsCount} ks`}
                           {r.registerName ? ` · ${r.registerName}` : ''}
                         </div>
+                        {r.eetStatus === 'sent_delayed' && r.eetSentAt && (
+                          <div className="mt-0.5 text-[11px] font-medium text-indigo-800 tabular-nums">
+                            Offline {formatDateTimeCs(r.eetGeneratedOfflineAt ?? r.createdAt)} → Doposláno do EET {formatDateTimeCs(r.eetSentAt)}
+                          </div>
+                        )}
                       </button>
 
                       <div className="flex items-center gap-2.5 shrink-0">

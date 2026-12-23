@@ -6,8 +6,12 @@ import type {
   CategorySummary,
   CustomerProfile,
   DaySummary,
+  EetCommunicationItem,
+  EetCommunicationOutcomeFilter,
+  EetCommunicationsResponse,
   EetDeliveryStatus,
   EetEnvironment,
+  EetEnvironmentFilter,
   EetMode,
   EetTransmissionLog,
   PaymentMethod,
@@ -235,7 +239,7 @@ const SCHEMA_STATEMENTS = [
     cash_change DECIMAL(12,2) NULL,
     is_vat_payer_snapshot TINYINT(1) NOT NULL,
     eet_requested TINYINT(1) NOT NULL DEFAULT 1,
-    eet_status ENUM('sent_immediate', 'sent_delayed', 'pending_offline', 'not_registered') NOT NULL,
+    eet_status ENUM('sent_immediate', 'sent_delayed', 'pending_offline', 'expired_offline', 'not_registered') NOT NULL,
     eet_environment ENUM('playground', 'production') NOT NULL DEFAULT 'playground',
     eet_mode ENUM('regular', 'simplified') NOT NULL DEFAULT 'regular',
     eet_fik VARCHAR(80) NULL,
@@ -244,7 +248,7 @@ const SCHEMA_STATEMENTS = [
     eet_generated_offline_at DATETIME(3) NULL,
     eet_sent_at DATETIME(3) NULL,
     eet_attempts INT NOT NULL DEFAULT 0,
-    eet_last_error VARCHAR(255) NULL,
+    eet_last_error VARCHAR(512) NULL,
     eet_xml_payload MEDIUMTEXT NULL,
     eet_json_payload MEDIUMTEXT NULL,
     eet_response_xml MEDIUMTEXT NULL,
@@ -279,10 +283,10 @@ const SCHEMA_STATEMENTS = [
     customer_id VARCHAR(64) NOT NULL,
     attempted_at DATETIME(3) NOT NULL,
     environment ENUM('playground', 'production') NOT NULL DEFAULT 'playground',
-    outcome ENUM('sent_immediate', 'sent_delayed', 'queued_offline', 'failed') NOT NULL,
+    outcome ENUM('sent_immediate', 'sent_delayed', 'queued_offline', 'failed', 'expired') NOT NULL,
     first_submission TINYINT(1) NOT NULL DEFAULT 1,
     fik VARCHAR(80) NULL,
-    message VARCHAR(255) NOT NULL DEFAULT '',
+    message VARCHAR(512) NOT NULL DEFAULT '',
     INDEX idx_et_receipt (receipt_id, attempted_at),
     CONSTRAINT fk_et_receipt FOREIGN KEY (receipt_id) REFERENCES receipts(id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci`,
@@ -330,10 +334,25 @@ export class MariaDbRepository implements DataStore {
         'ALTER TABLE customers ADD COLUMN IF NOT EXISTS wifi_printer_port INT NOT NULL DEFAULT 9100 AFTER wifi_printer_host'
       );
       await conn.execute(
+        'ALTER TABLE receipts ADD COLUMN IF NOT EXISTS eet_xml_payload MEDIUMTEXT NULL AFTER eet_last_error'
+      );
+      await conn.execute(
         'ALTER TABLE receipts ADD COLUMN IF NOT EXISTS eet_json_payload MEDIUMTEXT NULL AFTER eet_xml_payload'
       );
       await conn.execute(
         'ALTER TABLE receipts ADD COLUMN IF NOT EXISTS eet_response_xml MEDIUMTEXT NULL AFTER eet_json_payload'
+      );
+      await conn.execute(
+        "ALTER TABLE receipts MODIFY COLUMN eet_status ENUM('sent_immediate', 'sent_delayed', 'pending_offline', 'expired_offline', 'not_registered') NOT NULL"
+      );
+      await conn.execute(
+        'ALTER TABLE receipts MODIFY COLUMN eet_last_error VARCHAR(512) NULL'
+      );
+      await conn.execute(
+        "ALTER TABLE eet_transmissions MODIFY COLUMN outcome ENUM('sent_immediate', 'sent_delayed', 'queued_offline', 'failed', 'expired') NOT NULL"
+      );
+      await conn.execute(
+        "ALTER TABLE eet_transmissions MODIFY COLUMN message VARCHAR(512) NOT NULL DEFAULT ''"
       );
       await conn.execute(
         "ALTER TABLE customers ADD COLUMN IF NOT EXISTS bank_swift VARCHAR(16) NOT NULL DEFAULT '' AFTER iban"
@@ -1488,10 +1507,28 @@ export class MariaDbRepository implements DataStore {
       clauses.push(`COALESCE(${prefix}eet_environment, 'playground') <> ?`);
       args.push('production');
     }
+    if (
+      filters?.eetStatus === 'sent_immediate' ||
+      filters?.eetStatus === 'sent_delayed' ||
+      filters?.eetStatus === 'pending_offline' ||
+      filters?.eetStatus === 'expired_offline' ||
+      filters?.eetStatus === 'not_registered'
+    ) {
+      clauses.push(`${prefix}eet_status = ?`);
+      args.push(filters.eetStatus);
+    }
     if (filters?.printed === 'printed') {
       clauses.push(`${prefix}printed_at IS NOT NULL`);
     } else if (filters?.printed === 'unprinted') {
       clauses.push(`${prefix}printed_at IS NULL`);
+    }
+    if (filters?.dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(filters.dateFrom)) {
+      clauses.push(`${prefix}sale_date >= ?`);
+      args.push(filters.dateFrom);
+    }
+    if (filters?.dateTo && /^\d{4}-\d{2}-\d{2}$/.test(filters.dateTo)) {
+      clauses.push(`${prefix}sale_date <= ?`);
+      args.push(filters.dateTo);
     }
 
     return {
@@ -1524,6 +1561,7 @@ export class MariaDbRepository implements DataStore {
         SUM(CASE WHEN eet_status = 'sent_immediate' THEN 1 ELSE 0 END) AS eet_immediate_count,
         SUM(CASE WHEN eet_status = 'sent_delayed' THEN 1 ELSE 0 END) AS eet_delayed_count,
         SUM(CASE WHEN eet_status = 'pending_offline' THEN 1 ELSE 0 END) AS eet_pending_count,
+        SUM(CASE WHEN eet_status = 'expired_offline' THEN 1 ELSE 0 END) AS eet_expired_count,
         SUM(CASE WHEN eet_status = 'not_registered' THEN 1 ELSE 0 END) AS non_eet_count,
         SUM(CASE WHEN is_summary_only = 1 THEN 1 ELSE 0 END) AS summary_only_count
       FROM receipts
@@ -1544,6 +1582,7 @@ export class MariaDbRepository implements DataStore {
       eetImmediateCount: Number(r.eet_immediate_count),
       eetDelayedCount: Number(r.eet_delayed_count),
       eetPendingCount: Number(r.eet_pending_count),
+      eetExpiredCount: Number(r.eet_expired_count),
       nonEetCount: Number(r.non_eet_count),
       summaryOnlyCount: Number(r.summary_only_count),
     }));
@@ -1700,6 +1739,131 @@ export class MariaDbRepository implements DataStore {
       [customerId]
     );
     return this.hydrateReceiptRows(customerId, rows);
+  }
+
+  async listEetCommunications(params: {
+    customerId: string;
+    outcome?: EetCommunicationOutcomeFilter;
+    environment?: EetEnvironmentFilter;
+    search?: string;
+    limit: number;
+    offset: number;
+  }): Promise<EetCommunicationsResponse> {
+    const [summaryRows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT
+        COUNT(*) AS total_attempts,
+        SUM(CASE WHEN outcome = 'sent_immediate' THEN 1 ELSE 0 END) AS sent_immediate,
+        SUM(CASE WHEN outcome = 'sent_delayed' THEN 1 ELSE 0 END) AS sent_delayed,
+        SUM(CASE WHEN outcome IN ('failed', 'queued_offline') THEN 1 ELSE 0 END) AS failed_or_queued,
+        SUM(CASE WHEN outcome = 'expired' THEN 1 ELSE 0 END) AS expired_cnt
+      FROM eet_transmissions
+      WHERE customer_id = ?`,
+      [params.customerId]
+    );
+    const [pendingRows] = await this.pool.execute<RowDataPacket[]>(
+      "SELECT COUNT(*) AS cnt FROM receipts WHERE customer_id = ? AND eet_status = 'pending_offline'",
+      [params.customerId]
+    );
+
+    const clauses: string[] = ['et.customer_id = ?'];
+    const args: SqlParam[] = [params.customerId];
+
+    if (params.outcome && params.outcome !== 'all') {
+      clauses.push('et.outcome = ?');
+      args.push(params.outcome);
+    }
+    if (params.environment === 'production') {
+      clauses.push("et.environment = 'production'");
+    } else if (params.environment === 'playground') {
+      clauses.push("COALESCE(et.environment, 'playground') <> 'production'");
+    }
+
+    const q = (params.search ?? '').trim();
+    if (q) {
+      const like = `%${q}%`;
+      clauses.push(
+        '(r.receipt_number LIKE ? OR r.register_name LIKE ? OR et.message LIKE ? OR COALESCE(et.fik, \'\') LIKE ? OR COALESCE(r.eet_bkp, \'\') LIKE ?)'
+      );
+      args.push(like, like, like, like, like);
+    }
+
+    const whereSql = clauses.join(' AND ');
+    const [countRows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT COUNT(*) AS cnt
+       FROM eet_transmissions et
+       INNER JOIN receipts r ON r.id = et.receipt_id
+       WHERE ${whereSql}`,
+      args
+    );
+    const total = Number(countRows[0]?.cnt ?? 0);
+
+    const limitInt = Math.max(1, Math.min(200, Math.floor(params.limit)));
+    const offsetInt = Math.max(0, Math.floor(params.offset));
+
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT
+        et.id,
+        et.receipt_id,
+        et.attempted_at,
+        et.environment,
+        et.outcome,
+        et.first_submission,
+        et.fik,
+        et.message,
+        r.receipt_number,
+        r.register_name,
+        r.id_pokl,
+        r.created_at AS receipt_created_at,
+        r.total_amount,
+        r.eet_status AS receipt_eet_status,
+        r.eet_generated_offline_at,
+        r.eet_sent_at,
+        r.eet_bkp,
+        (SELECT COUNT(*) FROM eet_transmissions et2 WHERE et2.receipt_id = et.receipt_id AND et2.attempted_at <= et.attempted_at) AS attempt_number,
+        (SELECT COUNT(*) FROM eet_transmissions et3 WHERE et3.receipt_id = et.receipt_id) AS total_attempts
+      FROM eet_transmissions et
+      INNER JOIN receipts r ON r.id = et.receipt_id
+      WHERE ${whereSql}
+      ORDER BY et.attempted_at DESC
+      LIMIT ? OFFSET ?`,
+      [...args, limitInt, offsetInt]
+    );
+
+    const items: EetCommunicationItem[] = rows.map((row) => ({
+      id: String(row.id),
+      receiptId: String(row.receipt_id),
+      receiptNumber: String(row.receipt_number),
+      registerName: String(row.register_name || row.id_pokl || ''),
+      receiptCreatedAt: toIso(row.receipt_created_at),
+      totalAmount: row.total_amount === null ? null : Number(row.total_amount),
+      receiptEetStatus: row.receipt_eet_status as EetDeliveryStatus,
+      receiptGeneratedOfflineAt: toIsoNullable(row.eet_generated_offline_at),
+      receiptSentAt: toIsoNullable(row.eet_sent_at),
+      attemptedAt: toIso(row.attempted_at),
+      attemptNumber: Math.max(1, Number(row.attempt_number || 1)),
+      totalAttempts: Math.max(1, Number(row.total_attempts || 1)),
+      environment: (row.environment === 'production' ? 'production' : 'playground') as EetEnvironment,
+      outcome: row.outcome as EetTransmissionLog['outcome'],
+      firstSubmission: Boolean(row.first_submission),
+      fik: row.fik ? String(row.fik) : undefined,
+      bkp: row.eet_bkp ? String(row.eet_bkp) : undefined,
+      message: String(row.message || ''),
+    }));
+
+    const s = summaryRows[0] ?? {};
+    return {
+      items,
+      total,
+      hasMore: offsetInt + items.length < total,
+      summary: {
+        totalAttempts: Number(s.total_attempts ?? 0),
+        sentImmediate: Number(s.sent_immediate ?? 0),
+        sentDelayed: Number(s.sent_delayed ?? 0),
+        failedOrQueued: Number(s.failed_or_queued ?? 0),
+        expired: Number(s.expired_cnt ?? 0),
+        pendingQueueCount: Number(pendingRows[0]?.cnt ?? 0),
+      },
+    };
   }
 
   async listReceiptsForMonthRange(

@@ -3,6 +3,9 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import type {
   CartItem,
   CustomerProfile,
+  EetCommunicationOutcomeFilter,
+  EetEnvironmentFilter,
+  EetStatusFilter,
   PaymentMethod,
   ReceiptDetail,
   ReceiptFilters,
@@ -30,6 +33,8 @@ import { parseRegisterCertificate } from './eetCrypto.ts';
 import {
   buildQrPayloadsServer,
   calculateVatBreakdownServer,
+  isReceiptEetExpired,
+  markReceiptEetExpired,
   processServerEetSubmission,
   testEetConnection,
 } from './eetEngine.ts';
@@ -60,15 +65,40 @@ function isValidDate(val: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(val);
 }
 
+const VALID_EET_STATUS_FILTERS: ReadonlySet<EetStatusFilter> = new Set([
+  'all',
+  'sent_immediate',
+  'sent_delayed',
+  'pending_offline',
+  'expired_offline',
+  'not_registered',
+]);
+
 function parseReceiptFiltersQuery(query: Request['query']): ReceiptFilters {
   const rawPayment = typeof query.paymentMethod === 'string' ? query.paymentMethod : 'all';
   const rawEnv = typeof query.eetEnvironment === 'string' ? query.eetEnvironment : 'all';
+  const rawStatus = typeof query.eetStatus === 'string' ? query.eetStatus : 'all';
   const rawPrinted = typeof query.printed === 'string' ? query.printed : 'all';
+  const rawDateFrom =
+    typeof query.dateFrom === 'string' && isValidDate(query.dateFrom) ? query.dateFrom : '';
+  const rawDateTo =
+    typeof query.dateTo === 'string' && isValidDate(query.dateTo) ? query.dateTo : '';
+
+  let dateFrom = rawDateFrom;
+  let dateTo = rawDateTo;
+  if (dateFrom && dateTo && dateFrom > dateTo) {
+    [dateFrom, dateTo] = [dateTo, dateFrom];
+  }
 
   return {
     paymentMethod: rawPayment === 'cash' || rawPayment === 'qr' ? rawPayment : 'all',
     eetEnvironment: rawEnv === 'playground' || rawEnv === 'production' ? rawEnv : 'all',
+    eetStatus: VALID_EET_STATUS_FILTERS.has(rawStatus as EetStatusFilter)
+      ? (rawStatus as EetStatusFilter)
+      : 'all',
     printed: rawPrinted === 'printed' || rawPrinted === 'unprinted' ? rawPrinted : 'all',
+    dateFrom,
+    dateTo,
   };
 }
 
@@ -1377,6 +1407,125 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     })
   );
 
+  app.get(
+    '/api/receipts/:id/eet-payload',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const receipt = await store.getReceiptDetail(req.customerId!, String(req.params.id));
+      if (!receipt) {
+        res.status(404).json({ error: 'Účtenka nebyla nalezena.' });
+        return;
+      }
+
+      const rawType = typeof req.query.type === 'string' ? req.query.type.toLowerCase() : 'xml';
+      const type: 'xml' | 'json' | 'response' =
+        rawType === 'json' ? 'json' : rawType === 'response' ? 'response' : 'xml';
+
+      const safeNumber = receipt.receiptNumber.replace(/[^A-Za-z0-9_-]/g, '_') || receipt.id;
+
+      if (type === 'json') {
+        const body =
+          receipt.eet.jsonPayload ??
+          JSON.stringify(
+            {
+              receiptNumber: receipt.receiptNumber,
+              environment: receipt.eet.environment,
+              status: receipt.eet.status,
+              fik: receipt.eet.fik,
+              bkp: receipt.eet.bkp,
+              structuredData: receipt.eet.structuredData,
+            },
+            null,
+            2
+          );
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="eet-${safeNumber}-payload.json"`
+        );
+        res.send(body);
+        return;
+      }
+
+      if (type === 'response') {
+        if (!receipt.eet.responseXml) {
+          res.status(404).json({ error: 'Pro tuto účtenku není uložena XML odpověď EET.' });
+          return;
+        }
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="eet-${safeNumber}-response.xml"`
+        );
+        res.send(receipt.eet.responseXml);
+        return;
+      }
+
+      const sd = receipt.eet.structuredData;
+      const xmlBody =
+        receipt.eet.xmlPayload ??
+        [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          `<!-- Rekonstruovaný náhled EET v4.1 pro doklad ${receipt.receiptNumber} -->`,
+          '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:eet="http://fs.gov.cz/eet/schema/v4">',
+          '  <soapenv:Body>',
+          '    <eet:Trzba>',
+          `      <eet:Hlavicka dat_odesl="${sd?.datTrzby ?? receipt.createdAt}" prvni_zaslani="${sd?.prvniZaslani === false ? 'false' : 'true'}" overeni="false"/>`,
+          `      <eet:Data eic_popl="${sd?.dicPopl ?? ''}" id_jednotky="${sd?.idProvoz ?? receipt.idProvoz}" id_pokl="${sd?.idPokl ?? receipt.idPokl}" porad_cis="${sd?.poradCis ?? receipt.receiptNumber}" dat_trzby="${sd?.datTrzby ?? receipt.createdAt}" celk_trzba="${sd?.celkTrzba ?? (receipt.totalAmount !== null ? receipt.totalAmount.toFixed(2) : '0.00')}"/>`,
+          '    </eet:Trzba>',
+          '  </soapenv:Body>',
+          '</soapenv:Envelope>',
+        ].join('\n');
+
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="eet-${safeNumber}-request.xml"`
+      );
+      res.send(xmlBody);
+    })
+  );
+
+  app.get(
+    '/api/eet/communications',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const rawOutcome = typeof req.query.outcome === 'string' ? req.query.outcome : 'all';
+      const validOutcomes: ReadonlySet<EetCommunicationOutcomeFilter> = new Set([
+        'all',
+        'sent_immediate',
+        'sent_delayed',
+        'queued_offline',
+        'failed',
+        'expired',
+      ]);
+      const outcome: EetCommunicationOutcomeFilter = validOutcomes.has(
+        rawOutcome as EetCommunicationOutcomeFilter
+      )
+        ? (rawOutcome as EetCommunicationOutcomeFilter)
+        : 'all';
+
+      const rawEnv = typeof req.query.environment === 'string' ? req.query.environment : 'all';
+      const environment: EetEnvironmentFilter =
+        rawEnv === 'playground' || rawEnv === 'production' ? rawEnv : 'all';
+
+      const search = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '';
+      const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+      const offset = Math.max(0, Number(req.query.offset) || 0);
+
+      res.json(
+        await store.listEetCommunications({
+          customerId: req.customerId!,
+          outcome,
+          environment,
+          search,
+          limit,
+          offset,
+        })
+      );
+    })
+  );
+
   app.post(
     '/api/receipts/:id/resend-eet',
     requireAuth,
@@ -1385,6 +1534,21 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const existing = await store.getReceiptDetail(req.customerId!, String(req.params.id));
       if (!customer || !existing) {
         res.status(404).json({ error: 'Účtenka nebyla nalezena.' });
+        return;
+      }
+
+      if (existing.eet.status === 'expired_offline' || isReceiptEetExpired(existing.createdAt)) {
+        if (existing.eet.status === 'pending_offline') {
+          const expiredEet = markReceiptEetExpired(existing.eet);
+          await store.updateReceipt(customer.id, existing.id, (curr) => ({
+            ...curr,
+            eet: expiredEet,
+          }));
+        }
+        res.status(400).json({
+          error:
+            'Účtenka je starší než 48 hodin (2 dny) — zákonná lhůta pro doposlání do EET vypršela a doklad byl vyřazen z fronty.',
+        });
         return;
       }
 
@@ -1403,25 +1567,10 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         existingRecord: existing.eet,
       });
 
-      const { qrPayload, spaydPayload } = buildQrPayloadsServer({
-        customer,
-        paymentMethod: existing.paymentMethod,
-        bankAccount: register.bankAccount,
-        bankSwift: register.bankSwift,
-        variableSymbol: existing.variableSymbol,
-        idProvoz: existing.idProvoz,
-        idPokl: existing.idPokl,
-        receiptNumber: existing.receiptNumber,
-        createdAt: existing.createdAt,
-        totalAmount: existing.totalAmount,
-        eet: updatedEet,
-      });
-
+      // Preserve the immutable QR/SPAYD snapshot generated when the receipt was originally created
       const saved = await store.updateReceipt(customer.id, existing.id, (curr) => ({
         ...curr,
         eet: updatedEet,
-        qrPayload,
-        spaydPayload,
       }));
 
       res.json({ receipt: saved });
@@ -1440,8 +1589,21 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
 
       const pending = await store.listPendingEetReceipts(customer.id);
       let sentCount = 0;
+      let expiredCount = 0;
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
 
       for (const r of pending) {
+        if (isReceiptEetExpired(r.createdAt, nowMs)) {
+          const expiredEet = markReceiptEetExpired(r.eet, nowIso);
+          await store.updateReceipt(customer.id, r.id, (curr) => ({
+            ...curr,
+            eet: expiredEet,
+          }));
+          expiredCount += 1;
+          continue;
+        }
+
         const register = await store.getRegisterForSale(customer.id, r.registerId);
         const certificateSecret = await store.getRegisterCertificateSecret(customer.id, register.id);
         const updatedEet = await processServerEetSubmission({
@@ -1459,31 +1621,18 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
 
         if (updatedEet.status === 'sent_delayed' || updatedEet.status === 'sent_immediate') {
           sentCount += 1;
+        } else if (updatedEet.status === 'expired_offline') {
+          expiredCount += 1;
         }
 
-        const { qrPayload, spaydPayload } = buildQrPayloadsServer({
-          customer,
-          paymentMethod: r.paymentMethod,
-          bankAccount: register.bankAccount,
-          bankSwift: register.bankSwift,
-          variableSymbol: r.variableSymbol,
-          idProvoz: r.idProvoz,
-          idPokl: r.idPokl,
-          receiptNumber: r.receiptNumber,
-          createdAt: r.createdAt,
-          totalAmount: r.totalAmount,
-          eet: updatedEet,
-        });
-
+        // Preserve the immutable QR/SPAYD snapshot generated when the receipt was originally created
         await store.updateReceipt(customer.id, r.id, (curr) => ({
           ...curr,
           eet: updatedEet,
-          qrPayload,
-          spaydPayload,
         }));
       }
 
-      res.json({ totalPending: pending.length, sentCount });
+      res.json({ totalPending: pending.length, sentCount, expiredCount });
     })
   );
 
@@ -1759,16 +1908,25 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       }
 
       const defaultMonth = new Date().toISOString().slice(0, 7);
-      const fromMonth =
+      let fromMonth =
         typeof req.query.fromMonth === 'string' && isValidMonth(req.query.fromMonth)
           ? req.query.fromMonth
           : defaultMonth;
-      const toMonth =
+      let toMonth =
         typeof req.query.toMonth === 'string' && isValidMonth(req.query.toMonth)
           ? req.query.toMonth
           : fromMonth;
 
       const filters = parseReceiptFiltersQuery(req.query);
+      if (filters.dateFrom && filters.dateTo) {
+        fromMonth = filters.dateFrom.slice(0, 7);
+        toMonth = filters.dateTo.slice(0, 7);
+      } else if (filters.dateFrom && filters.dateFrom.slice(0, 7) < fromMonth) {
+        fromMonth = filters.dateFrom.slice(0, 7);
+      } else if (filters.dateTo && filters.dateTo.slice(0, 7) > toMonth) {
+        toMonth = filters.dateTo.slice(0, 7);
+      }
+
       const receipts = await store.listReceiptsForMonthRange(
         customer.id,
         fromMonth,
@@ -1788,11 +1946,20 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       if (filters.eetEnvironment !== 'all') {
         filterSuffixParts.push(filters.eetEnvironment === 'production' ? 'ostre' : 'test');
       }
+      if (filters.eetStatus !== 'all') {
+        filterSuffixParts.push(filters.eetStatus);
+      }
       if (filters.printed !== 'all') {
         filterSuffixParts.push(filters.printed === 'printed' ? 'tisteno' : 'netisteno');
       }
+      const periodPart =
+        filters.dateFrom && filters.dateTo
+          ? filters.dateFrom === filters.dateTo
+            ? filters.dateFrom
+            : `${filters.dateFrom}_${filters.dateTo}`
+          : `${fromMonth}${toMonth !== fromMonth ? `_${toMonth}` : ''}`;
       const filterSuffix = filterSuffixParts.length > 0 ? `-${filterSuffixParts.join('-')}` : '';
-      const fileName = `trhkasa-ucetnictvi-${fromMonth}${toMonth !== fromMonth ? `_${toMonth}` : ''}${filterSuffix}.xlsx`;
+      const fileName = `trhkasa-ucetnictvi-${periodPart}${filterSuffix}.xlsx`;
       res.setHeader(
         'Content-Type',
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
