@@ -13,7 +13,11 @@ fs.mkdirSync(feDir, { recursive: true });
 fs.mkdirSync(beDir, { recursive: true });
 
 // 1. Build static FE bundle via Vite and copy into deploy/fe
-execSync('npx vite build', { stdio: 'inherit', cwd: root });
+execSync('npx vite build', {
+  stdio: 'inherit',
+  cwd: root,
+  env: { ...process.env, NODE_ENV: 'production' },
+});
 fs.cpSync(path.join(root, 'dist'), feDir, { recursive: true });
 
 fs.writeFileSync(

@@ -209,63 +209,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     })
   );
 
-  app.post(
-    '/api/auth/register',
-    asyncRoute(async (req, res) => {
-      const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-      const password = typeof req.body?.password === 'string' ? req.body.password : '';
-      const stallName = typeof req.body?.stallName === 'string' ? req.body.stallName.trim() : '';
-      const ownerName = typeof req.body?.ownerName === 'string' ? req.body.ownerName.trim() : '';
-      const street = typeof req.body?.street === 'string' ? req.body.street.trim() : '';
-      const houseNumber =
-        typeof req.body?.houseNumber === 'string' ? req.body.houseNumber.trim() : '';
-      const postalCode =
-        typeof req.body?.postalCode === 'string' ? req.body.postalCode.trim() : '';
-      const city = typeof req.body?.city === 'string' ? req.body.city.trim() : '';
-      const ico = typeof req.body?.ico === 'string' ? req.body.ico.trim() : '';
-      const dic = typeof req.body?.dic === 'string' ? req.body.dic.trim() : '';
-      const isVatPayer = Boolean(req.body?.isVatPayer);
-
-      if (!email || !email.includes('@') || email.length > 180) {
-        res.status(400).json({ error: 'Zadejte platný e-mail.' });
-        return;
-      }
-      if (password.length < 5) {
-        res.status(400).json({ error: 'Heslo musí mít alespoň 5 znaků.' });
-        return;
-      }
-      if (!stallName) {
-        res.status(400).json({ error: 'Zadejte název společnosti nebo provozovny.' });
-        return;
-      }
-      if (!ico) {
-        res.status(400).json({ error: 'Zadejte IČ společnosti.' });
-        return;
-      }
-      if (await store.findCustomerByEmail(email)) {
-        res.status(409).json({ error: 'Zákazník s tímto e-mailem již existuje.' });
-        return;
-      }
-
-      // Public self-registration: first ever account becomes admin, all subsequent accounts are strictly 'user'
-      const existingCount = await store.countCustomers();
-      const profile = await store.createCustomer({
-        email,
-        password,
-        role: existingCount === 0 ? 'admin' : 'user',
-        stallName,
-        ownerName,
-        street,
-        houseNumber,
-        postalCode,
-        city,
-        ico,
-        dic,
-        isVatPayer,
-      });
-      res.status(201).json(await issueSessionTokens(profile));
-    })
-  );
+  app.post('/api/auth/register', (_req, res) => {
+    res.status(403).json({
+      error: 'Veřejná registrace je vypnuta. Nové uživatele může vytvářet pouze administrátor.',
+    });
+  });
 
   app.post(
     '/api/auth/refresh',

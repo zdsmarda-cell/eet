@@ -30,7 +30,7 @@ export function loadRuntimeConfig(): RuntimeConfig {
     dbHost: (process.env.DB_HOST || '').trim(),
     dbPort: Number.isFinite(dbPortParsed) && dbPortParsed > 0 ? dbPortParsed : 3306,
     dbUser: (process.env.DB_USER || '').trim(),
-    dbPassword: process.env.DB_PASSWORD || '',
+    dbPassword: (process.env.DB_PASSWORD || '').replace(/\r$/, ''),
     dbName: (process.env.DB_NAME || '').trim(),
     appPort: Number.isFinite(appPortParsed) && appPortParsed > 0 ? appPortParsed : 3050,
     sslKeyPath: (process.env.SSL_KEY_PATH || '').trim(),

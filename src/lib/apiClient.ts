@@ -15,21 +15,34 @@ import type {
   VatRate,
 } from '../types';
 
+function isCombinedDevOrPreviewHost(hostname: string, port: string): boolean {
+  if (port === '3000') return true;
+  if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') return true;
+  if (hostname.endsWith('.run.app')) return true;
+  return false;
+}
+
 function resolveApiBaseUrl(): string {
   const env = import.meta.env as Record<string, string | boolean | undefined>;
   const explicit = String(env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
   if (explicit) return explicit;
 
-  // In local dev / AI Studio preview (Vite middleware on port 3000), use same-origin /api
-  if (import.meta.env.DEV) return '';
+  if (typeof window === 'undefined' || !window.location.hostname) return '';
+
+  // Local combined dev server (port 3000) and AI Studio preview (*.run.app) serve FE+BE on same origin
+  if (isCombinedDevOrPreviewHost(window.location.hostname, window.location.port)) {
+    return '';
+  }
 
   const metaPort =
     typeof document !== 'undefined'
       ? document.querySelector('meta[name="trhkasa-app-port"]')?.getAttribute('content')?.trim() || ''
       : '';
-  const appPort = String(env.APP_PORT || metaPort || '').trim();
-  if (appPort && /^\d+$/.test(appPort) && typeof window !== 'undefined' && window.location.hostname) {
-    return `${window.location.protocol}//${window.location.hostname}:${appPort}`;
+  const rawPort = String(env.APP_PORT || metaPort || '3050').trim();
+  if (rawPort.toLowerCase() === 'none' || rawPort === '0') return '';
+
+  if (/^\d+$/.test(rawPort)) {
+    return `${window.location.protocol}//${window.location.hostname}:${rawPort}`;
   }
   return '';
 }
@@ -153,30 +166,6 @@ class ApiClient {
     });
     const data = (await res.json()) as AuthSession & { error?: string };
     if (!res.ok) throw new Error(data.error || 'Přihlášení se nezdařilo.');
-    this.setSession(data);
-    return data;
-  }
-
-  async register(params: {
-    email: string;
-    password: string;
-    stallName: string;
-    ownerName: string;
-    street: string;
-    houseNumber: string;
-    postalCode: string;
-    city: string;
-    ico: string;
-    dic: string;
-    isVatPayer: boolean;
-  }): Promise<AuthSession> {
-    const res = await fetch(apiUrl('/api/auth/register'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
-    const data = (await res.json()) as AuthSession & { error?: string };
-    if (!res.ok) throw new Error(data.error || 'Registrace se nezdařila.');
     this.setSession(data);
     return data;
   }

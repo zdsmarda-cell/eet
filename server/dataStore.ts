@@ -227,15 +227,19 @@ export async function createDataStore(config: RuntimeConfig): Promise<DataStore>
     );
     return maria;
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    const errCode = (err as { code?: string })?.code;
+    const hint =
+      errCode === 'ER_DBACCESS_DENIED_ERROR'
+        ? ` — Zkontrolujte v MariaDB oprávnění účtu '${config.dbUser}' na databázi '${config.dbName}' (SHOW GRANTS FOR '${config.dbUser}'@'%'; / GRANT ALL PRIVILEGES ON \`${config.dbName}\`.* TO '${config.dbUser}'@'%'; FLUSH PRIVILEGES;).`
+        : '';
     if (config.isProd) {
       throw new Error(
-        `Nepodařilo se připojit k MariaDB (${config.dbHost}:${config.dbPort}/${config.dbName}): ${
-          err instanceof Error ? err.message : String(err)
-        }`
+        `Nepodařilo se připojit k MariaDB (${config.dbHost}:${config.dbPort}/${config.dbName}): ${errMsg}${hint}`
       );
     }
     console.warn(
-      `[TrhKasa DB] MariaDB není dostupná (${err instanceof Error ? err.message : 'chyba'}), v dev režimu přepínám na lokální úložiště.`
+      `[TrhKasa DB] MariaDB není dostupná (${errMsg}), v dev režimu přepínám na lokální úložiště.`
     );
     return localJsonStore;
   }

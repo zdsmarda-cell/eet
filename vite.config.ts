@@ -6,15 +6,19 @@ import {defineConfig, loadEnv} from 'vite';
 
 export default defineConfig(({mode}) => {
   const localEnv = loadEnv(mode, process.cwd(), '');
-  const siblingBeEnv = loadEnv(mode, path.resolve(process.cwd(), '../backend'), '');
+  const siblingBackendEnv = loadEnv(mode, path.resolve(process.cwd(), '../backend'), '');
+  const siblingBeEnv = loadEnv(mode, path.resolve(process.cwd(), '../be'), '');
+  const parentEnv = loadEnv(mode, path.resolve(process.cwd(), '..'), '');
   const rawAppPort = (
-    localEnv.APP_PORT ||
-    siblingBeEnv.APP_PORT ||
     process.env.APP_PORT ||
-    ''
+    localEnv.APP_PORT ||
+    siblingBackendEnv.APP_PORT ||
+    siblingBeEnv.APP_PORT ||
+    parentEnv.APP_PORT ||
+    '3050'
   ).trim();
   const validAppPort = /^\d+$/.test(rawAppPort) ? rawAppPort : '';
-  if (validAppPort && !process.env.APP_PORT) {
+  if (validAppPort) {
     process.env.APP_PORT = validAppPort;
   }
 
