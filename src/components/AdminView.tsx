@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -61,6 +61,7 @@ import { CzechBankAccountFields } from './CzechBankAccountFields';
 import {
   countActiveReceiptFilters,
   describeActiveReceiptFilters,
+  matchesReceiptListItem,
   ReceiptFiltersPanel,
 } from './ReceiptFiltersPanel';
 
@@ -143,7 +144,23 @@ export function AdminView({
   onDataChanged,
   onToast,
 }: AdminViewProps) {
-  const [section, setSection] = useState<AdminSection>('sales');
+  const [section, setSectionState] = useState<AdminSection>(() => {
+    try {
+      const saved = window.sessionStorage.getItem('trhkasa_admin_section_v1');
+      if (saved === 'sales' || saved === 'registers' || saved === 'company') return saved;
+    } catch {
+      // ignore
+    }
+    return 'sales';
+  });
+  const setSection = useCallback((next: AdminSection) => {
+    setSectionState(next);
+    try {
+      window.sessionStorage.setItem('trhkasa_admin_section_v1', next);
+    } catch {
+      // ignore
+    }
+  }, []);
   const currentMonth = new Date().toISOString().slice(0, 7);
 
   // ---- Sales & Excel State ----
@@ -161,6 +178,8 @@ export function AdminView({
   const [dayReceipts, setDayReceipts] = useState<Record<string, DayReceiptsState>>({});
   const [batchResending, setBatchResending] = useState(false);
   const [reprintingId, setReprintingId] = useState<string | null>(null);
+  const daysReqIdRef = useRef(0);
+  const dayReceiptsReqIdRef = useRef<Record<string, number>>({});
 
   // ---- Register (Pokladny & EET Certifikáty) Modal State ----
   const [regModal, setRegModal] = useState<{
@@ -251,10 +270,22 @@ export function AdminView({
     };
   }, [customer.id, dataRevision]);
 
+  const {
+    paymentMethod: filterPayment,
+    eetEnvironment: filterEetEnv,
+    printed: filterPrinted,
+  } = receiptFilters;
+
   const fetchDays = useCallback(async () => {
+    const reqId = ++daysReqIdRef.current;
     setLoadingDays(true);
     try {
-      const res = await apiClient.getDaySummaries(selectedMonth, receiptFilters);
+      const res = await apiClient.getDaySummaries(selectedMonth, {
+        paymentMethod: filterPayment,
+        eetEnvironment: filterEetEnv,
+        printed: filterPrinted,
+      });
+      if (reqId !== daysReqIdRef.current) return;
       setDays(res.days);
       setPendingEetTotal(res.pendingEetTotal);
       setExpandedDate((prev) => {
@@ -262,19 +293,28 @@ export function AdminView({
         return res.days.length > 0 ? res.days[0].date : null;
       });
     } catch (err) {
+      if (reqId !== daysReqIdRef.current) return;
       onToast(err instanceof Error ? err.message : 'Nepodařilo se načíst přehled dnů.');
     } finally {
-      setLoadingDays(false);
+      if (reqId === daysReqIdRef.current) {
+        setLoadingDays(false);
+      }
     }
-  }, [selectedMonth, receiptFilters, onToast]);
+  }, [selectedMonth, filterPayment, filterEetEnv, filterPrinted, onToast]);
 
   useEffect(() => {
+    // Invalidate any in-flight per-day requests when month or filters change
+    for (const key of Object.keys(dayReceiptsReqIdRef.current)) {
+      dayReceiptsReqIdRef.current[key] = (dayReceiptsReqIdRef.current[key] ?? 0) + 1;
+    }
     setDayReceipts({});
-    fetchDays();
+    void fetchDays();
   }, [fetchDays, dataRevision]);
 
   const loadDayReceipts = useCallback(
     async (date: string, offset: number, append: boolean, eetFilter = 'all') => {
+      const reqId = (dayReceiptsReqIdRef.current[date] ?? 0) + 1;
+      dayReceiptsReqIdRef.current[date] = reqId;
       setDayReceipts((prev) => ({
         ...prev,
         [date]: {
@@ -291,8 +331,13 @@ export function AdminView({
           limit: 15,
           offset,
           eetFilter,
-          filters: receiptFilters,
+          filters: {
+            paymentMethod: filterPayment,
+            eetEnvironment: filterEetEnv,
+            printed: filterPrinted,
+          },
         });
+        if (dayReceiptsReqIdRef.current[date] !== reqId) return;
         setDayReceipts((prev) => ({
           ...prev,
           [date]: {
@@ -304,6 +349,7 @@ export function AdminView({
           },
         }));
       } catch (err) {
+        if (dayReceiptsReqIdRef.current[date] !== reqId) return;
         onToast(err instanceof Error ? err.message : 'Chyba při načítání dokladů dne.');
         setDayReceipts((prev) => ({
           ...prev,
@@ -314,13 +360,13 @@ export function AdminView({
         }));
       }
     },
-    [receiptFilters, onToast]
+    [filterPayment, filterEetEnv, filterPrinted, onToast]
   );
 
   useEffect(() => {
     if (!expandedDate || section !== 'sales') return;
     if (!dayReceipts[expandedDate]) {
-      loadDayReceipts(expandedDate, 0, false, 'all');
+      void loadDayReceipts(expandedDate, 0, false, 'all');
     }
   }, [expandedDate, section, dayReceipts, loadDayReceipts]);
 
@@ -904,19 +950,29 @@ export function AdminView({
                           })}
                         </div>
 
-                        {recState?.loading && recState.items.length === 0 ? (
-                          <div className="flex items-center gap-2 px-5 py-5 text-xs text-slate-500">
-                            <Loader2 className="h-4 w-4 animate-spin text-teal-700" />
-                            <span>Načítám doklady dne…</span>
-                          </div>
-                        ) : !recState || recState.items.length === 0 ? (
-                          <div className="px-5 py-6 text-center text-xs text-slate-500">
-                            Žádné doklady pro vybraný filtr.
-                          </div>
-                        ) : (
-                          <>
-                            <ul className="divide-y divide-slate-100">
-                              {recState.items.map((item) => (
+                        {(() => {
+                          const visibleDayItems = (recState?.items ?? []).filter((item) =>
+                            matchesReceiptListItem(item, receiptFilters)
+                          );
+                          if (recState?.loading && visibleDayItems.length === 0) {
+                            return (
+                              <div className="flex items-center gap-2 px-5 py-5 text-xs text-slate-500">
+                                <Loader2 className="h-4 w-4 animate-spin text-teal-700" />
+                                <span>Načítám doklady dne…</span>
+                              </div>
+                            );
+                          }
+                          if (!recState || visibleDayItems.length === 0) {
+                            return (
+                              <div className="px-5 py-6 text-center text-xs text-slate-500">
+                                Žádné doklady pro vybraný filtr.
+                              </div>
+                            );
+                          }
+                          return (
+                            <>
+                              <ul className="divide-y divide-slate-100">
+                                {visibleDayItems.map((item) => (
                                 <li
                                   key={item.id}
                                   className="flex items-center gap-2 bg-white px-4 py-3 hover:bg-slate-50 sm:px-5"
@@ -1079,8 +1135,9 @@ export function AdminView({
                                 </button>
                               </div>
                             )}
-                          </>
-                        )}
+                            </>
+                          );
+                        })()}
                       </div>
                     )}
                   </section>

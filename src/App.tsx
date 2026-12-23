@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
+  Loader2,
   LogOut,
   Package,
   Settings,
@@ -20,7 +21,7 @@ import type {
   RegisterItem,
   WifiPrinterMode,
 } from './types';
-import { apiClient } from './lib/apiClient';
+import { apiClient, SESSION_INACTIVITY_LIMIT_MS } from './lib/apiClient';
 import { localizeErrorMessage } from './lib/validation';
 import {
   deriveWifiPrinterState,
@@ -37,12 +38,37 @@ import { ThermalReceiptView } from './components/ThermalReceiptView';
 import { PrinterModal } from './components/PrinterModal';
 import { DEFAULT_RECEIPT_FILTERS } from './components/ReceiptFiltersPanel';
 
+const ACTIVE_TAB_KEY = 'trhkasa_active_tab_v1';
+
+function readInitialTab(): AppTab {
+  if (typeof window === 'undefined') return 'pos';
+  try {
+    const saved = window.sessionStorage.getItem(ACTIVE_TAB_KEY);
+    if (saved === 'pos' || saved === 'admin' || saved === 'catalog' || saved === 'settings') {
+      return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return 'pos';
+}
+
 export default function App() {
+  const [restoringSession, setRestoringSession] = useState(true);
   const [customer, setCustomer] = useState<CustomerProfile | null>(null);
   const [impersonatingAdmin, setImpersonatingAdmin] = useState<CustomerProfile | null>(null);
   const [registers, setRegisters] = useState<RegisterItem[]>([]);
   const [tokenExpiresAt, setTokenExpiresAt] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<AppTab>('pos');
+  const [activeTab, setActiveTabState] = useState<AppTab>(readInitialTab);
+
+  const setActiveTab = useCallback((tab: AppTab) => {
+    setActiveTabState(tab);
+    try {
+      window.sessionStorage.setItem(ACTIVE_TAB_KEY, tab);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const [catalogRevision, setCatalogRevision] = useState(0);
   const [dataRevision, setDataRevision] = useState(0);
@@ -95,6 +121,33 @@ export default function App() {
       // non-fatal
     }
   }, []);
+
+  // Restore persisted session on page load / refresh (valid until logout or 24h inactivity)
+  useEffect(() => {
+    let cancelled = false;
+    apiClient
+      .restoreSession()
+      .then(async (result) => {
+        if (cancelled) return;
+        if (result.status === 'restored') {
+          setCustomer(result.session.customer);
+          setTokenExpiresAt(result.session.expiresAt);
+          setImpersonatingAdmin(result.impersonatingAdmin);
+          if (result.session.customer.role !== 'admin' || result.impersonatingAdmin) {
+            await loadRegisters();
+          }
+        } else if (result.status === 'expired_inactivity') {
+          showToast('Relace vypršela po 24 hodinách nečinnosti. Přihlaste se prosím znovu.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRestoringSession(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loadRegisters, showToast]);
 
   const handleAuthenticated = useCallback(
     (session: AuthSession) => {
@@ -177,13 +230,21 @@ export default function App() {
     [showToast]
   );
 
-  // Automatic logout after 24 hours of inactivity
+  // Automatic logout after 24 hours of inactivity (tracked persistently across reloads)
   useEffect(() => {
     if (!customer) return;
-    const INACTIVITY_LIMIT_MS = 24 * 60 * 60 * 1000;
-    let lastActivity = Date.now();
     const markActivity = () => {
-      lastActivity = Date.now();
+      apiClient.touchActivity();
+    };
+    const checkInactivity = () => {
+      if (Date.now() - apiClient.getLastActivityAt() >= SESSION_INACTIVITY_LIMIT_MS) {
+        void handleLogout('Relace vypršela po 24 hodinách nečinnosti.');
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkInactivity();
+      }
     };
     const events: Array<keyof WindowEventMap> = [
       'pointerdown',
@@ -194,15 +255,13 @@ export default function App() {
     for (const ev of events) {
       window.addEventListener(ev, markActivity, { passive: true });
     }
-    const timer = window.setInterval(() => {
-      if (Date.now() - lastActivity >= INACTIVITY_LIMIT_MS) {
-        void handleLogout('Relace vypršela po 24 hodinách nečinnosti.');
-      }
-    }, 60_000);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const timer = window.setInterval(checkInactivity, 60_000);
     return () => {
       for (const ev of events) {
         window.removeEventListener(ev, markActivity);
       }
+      document.removeEventListener('visibilitychange', handleVisibility);
       window.clearInterval(timer);
     };
   }, [customer, handleLogout]);
@@ -402,6 +461,18 @@ export default function App() {
     },
     [customer, showToast]
   );
+
+  // 0. Session restore spinner on page reload
+  if (restoringSession) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#f4f5f7] px-4 text-slate-600">
+        <div className="flex items-center gap-2.5 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 text-xs font-medium shadow-xs">
+          <Loader2 className="h-4 w-4 animate-spin text-teal-700" />
+          <span>Obnovuji přihlášení…</span>
+        </div>
+      </div>
+    );
+  }
 
   // 1. Login screen until authenticated
   if (!customer) {

@@ -138,6 +138,8 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
       }
     }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;

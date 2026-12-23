@@ -5,6 +5,7 @@ import type {
   PaymentMethodFilter,
   PrintedFilter,
   ReceiptFilters,
+  ReceiptListItem,
 } from '../types';
 
 export const DEFAULT_RECEIPT_FILTERS: ReceiptFilters = {
@@ -33,6 +34,28 @@ export function describeActiveReceiptFilters(filters: ReceiptFilters): string[] 
   else if (filters.printed === 'unprinted') parts.push('Nevytištěno');
 
   return parts;
+}
+
+export function matchesReceiptListItem(
+  item: Pick<ReceiptListItem, 'paymentMethod' | 'eetEnvironment' | 'printedAt'>,
+  filters: ReceiptFilters
+): boolean {
+  if (filters.paymentMethod !== 'all' && item.paymentMethod !== filters.paymentMethod) {
+    return false;
+  }
+  if (filters.eetEnvironment !== 'all') {
+    const normalizedEnv = item.eetEnvironment === 'production' ? 'production' : 'playground';
+    if (normalizedEnv !== filters.eetEnvironment) {
+      return false;
+    }
+  }
+  if (filters.printed === 'printed' && !item.printedAt) {
+    return false;
+  }
+  if (filters.printed === 'unprinted' && Boolean(item.printedAt)) {
+    return false;
+  }
+  return true;
 }
 
 interface ReceiptFiltersPanelProps {

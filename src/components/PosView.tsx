@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banknote,
   Check,
@@ -43,7 +43,11 @@ import {
 import { buildSpaydPayload, toCzechIban } from '../lib/spayd';
 import { fieldControlClass } from '../lib/validation';
 import { QrCanvas } from './QrCanvas';
-import { countActiveReceiptFilters, ReceiptFiltersPanel } from './ReceiptFiltersPanel';
+import {
+  countActiveReceiptFilters,
+  matchesReceiptListItem,
+  ReceiptFiltersPanel,
+} from './ReceiptFiltersPanel';
 
 interface PosViewProps {
   customer: CustomerProfile;
@@ -87,7 +91,23 @@ export function PosView({
   onOpenPrinterModal,
   onToast,
 }: PosViewProps) {
-  const [subTab, setSubTab] = useState<'sale' | 'receipts'>('sale');
+  const [subTab, setSubTabState] = useState<'sale' | 'receipts'>(() => {
+    try {
+      return window.sessionStorage.getItem('trhkasa_pos_subtab_v1') === 'receipts'
+        ? 'receipts'
+        : 'sale';
+    } catch {
+      return 'sale';
+    }
+  });
+  const setSubTab = useCallback((next: 'sale' | 'receipts') => {
+    setSubTabState(next);
+    try {
+      window.sessionStorage.setItem('trhkasa_pos_subtab_v1', next);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   // Lazy-loaded categories + per-category paginated products
   const [categories, setCategories] = useState<CategorySummary[]>([]);
@@ -107,6 +127,7 @@ export function PosView({
   const [receiptSearch, setReceiptSearch] = useState('');
   const [printingReceiptId, setPrintingReceiptId] = useState<string | null>(null);
   const [exportingExcel, setExportingExcel] = useState(false);
+  const receiptsReqIdRef = useRef(0);
 
   // Active register & effective bank account (register account has priority over fallback customer.iban)
   const activeRegister = useMemo(
@@ -234,6 +255,7 @@ export function PosView({
   // Step 3: Load recent receipts list when user opens Seznam účtenek or after sales/reprints/filters
   const loadRecentReceipts = useCallback(
     async (offset: number, append: boolean, q: string, filters: ReceiptFilters) => {
+      const reqId = ++receiptsReqIdRef.current;
       setLoadingReceipts(true);
       try {
         const page = await apiClient.getRecentReceipts({
@@ -242,25 +264,57 @@ export function PosView({
           q,
           filters,
         });
+        if (reqId !== receiptsReqIdRef.current) return;
         setRecentReceipts((prev) => (append ? [...prev, ...page.items] : page.items));
         setRecentTotal(page.total);
         setRecentHasMore(page.hasMore);
       } catch (err) {
+        if (reqId !== receiptsReqIdRef.current) return;
         onToast(err instanceof Error ? err.message : 'Chyba načítání seznamu účtenek.');
       } finally {
-        setLoadingReceipts(false);
+        if (reqId === receiptsReqIdRef.current) {
+          setLoadingReceipts(false);
+        }
       }
     },
     [onToast]
   );
 
+  const {
+    paymentMethod: filterPayment,
+    eetEnvironment: filterEetEnv,
+    printed: filterPrinted,
+  } = receiptFilters;
+
   useEffect(() => {
     if (subTab !== 'receipts') return;
+    const activeFilters: ReceiptFilters = {
+      paymentMethod: filterPayment,
+      eetEnvironment: filterEetEnv,
+      printed: filterPrinted,
+    };
+    if (!receiptSearch.trim()) {
+      void loadRecentReceipts(0, false, '', activeFilters);
+      return;
+    }
     const timer = window.setTimeout(() => {
-      void loadRecentReceipts(0, false, receiptSearch, receiptFilters);
-    }, receiptSearch ? 220 : 0);
+      void loadRecentReceipts(0, false, receiptSearch, activeFilters);
+    }, 200);
     return () => window.clearTimeout(timer);
-  }, [subTab, receiptSearch, receiptFilters, dataRevision, loadRecentReceipts]);
+  }, [
+    subTab,
+    receiptSearch,
+    filterPayment,
+    filterEetEnv,
+    filterPrinted,
+    dataRevision,
+    loadRecentReceipts,
+  ]);
+
+  const visibleReceipts = useMemo(
+    () => recentReceipts.filter((r) => matchesReceiptListItem(r, receiptFilters)),
+    [recentReceipts, receiptFilters]
+  );
 
   const handleQuickExportExcel = async () => {
     if (exportingExcel) return;
@@ -898,12 +952,12 @@ export function PosView({
             hint="Vybrané filtry se okamžitě projeví v seznamu účtenek i v účetním exportu do Excelu (.xlsx)."
           />
 
-          {loadingReceipts && recentReceipts.length === 0 ? (
+          {loadingReceipts && visibleReceipts.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-500">
               <Loader2 className="h-4 w-4 animate-spin text-teal-700" />
               <span>Načítám seznam účtenek…</span>
             </div>
-          ) : recentReceipts.length === 0 ? (
+          ) : visibleReceipts.length === 0 ? (
             <div className="px-5 py-12 text-center">
               <ReceiptText className="mx-auto h-8 w-8 text-slate-300" />
               <p className="mt-2 text-sm font-medium text-slate-700">
@@ -914,8 +968,8 @@ export function PosView({
             </div>
           ) : (
             <>
-              <ul className="divide-y divide-slate-100">
-                {recentReceipts.map((r) => {
+              <ul className={`divide-y divide-slate-100 transition-opacity ${loadingReceipts ? 'opacity-60' : ''}`}>
+                {visibleReceipts.map((r) => {
                   const isReprinting = printingReceiptId === r.id;
                   return (
                     <li

@@ -1,11 +1,30 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 
-// Signing key: prefer process.env.JWT_SECRET, fallback to ephemeral 32-byte in-memory key
-const JWT_SIGNING_KEY: Buffer =
-  process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 16
-    ? Buffer.from(process.env.JWT_SECRET.trim(), 'utf8')
-    : crypto.randomBytes(32);
+function resolveJwtSigningKey(): Buffer {
+  if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 16) {
+    return Buffer.from(process.env.JWT_SECRET.trim(), 'utf8');
+  }
+  const secretPath = path.resolve(process.cwd(), 'server/data/.jwt-secret');
+  try {
+    if (fs.existsSync(secretPath)) {
+      const hex = fs.readFileSync(secretPath, 'utf8').trim();
+      if (/^[0-9a-f]{64}$/i.test(hex)) {
+        return Buffer.from(hex, 'hex');
+      }
+    }
+    const generated = crypto.randomBytes(32);
+    fs.mkdirSync(path.dirname(secretPath), { recursive: true });
+    fs.writeFileSync(secretPath, generated.toString('hex'), { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32);
+  }
+}
+
+const JWT_SIGNING_KEY: Buffer = resolveJwtSigningKey();
 
 export const CERT_ENCRYPTION_KEY: Buffer = crypto
   .createHash('sha256')

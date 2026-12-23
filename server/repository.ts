@@ -903,12 +903,11 @@ class ServerRepository {
     ) {
       return false;
     }
-    if (
-      filters.eetEnvironment &&
-      filters.eetEnvironment !== 'all' &&
-      r.eet.environment !== filters.eetEnvironment
-    ) {
-      return false;
+    if (filters.eetEnvironment && filters.eetEnvironment !== 'all') {
+      const normalizedEnv = r.eet?.environment === 'production' ? 'production' : 'playground';
+      if (normalizedEnv !== filters.eetEnvironment) {
+        return false;
+      }
     }
     if (filters.printed === 'printed' && !r.printedAt) {
       return false;

@@ -1481,9 +1481,12 @@ export class MariaDbRepository implements DataStore {
       clauses.push(`${prefix}payment_method = ?`);
       args.push(filters.paymentMethod);
     }
-    if (filters?.eetEnvironment === 'playground' || filters?.eetEnvironment === 'production') {
+    if (filters?.eetEnvironment === 'production') {
       clauses.push(`${prefix}eet_environment = ?`);
-      args.push(filters.eetEnvironment);
+      args.push('production');
+    } else if (filters?.eetEnvironment === 'playground') {
+      clauses.push(`COALESCE(${prefix}eet_environment, 'playground') <> ?`);
+      args.push('production');
     }
     if (filters?.printed === 'printed') {
       clauses.push(`${prefix}printed_at IS NOT NULL`);

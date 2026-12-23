@@ -58,7 +58,7 @@ function apiUrl(path: string): string {
 
 async function safeFetch(input: string, init?: RequestInit): Promise<Response> {
   try {
-    return await fetch(input, init);
+    return await fetch(input, { cache: 'no-store', ...init });
   } catch (err) {
     throw new Error(
       localizeErrorMessage(
@@ -77,17 +77,75 @@ async function safeJson<T>(res: Response): Promise<T> {
   }
 }
 
+export const SESSION_INACTIVITY_LIMIT_MS = 24 * 60 * 60 * 1000;
+const SESSION_STORAGE_KEY = 'trhkasa_auth_session_v1';
+
+interface PersistedAuthState {
+  session: AuthSession;
+  adminBackupSession: AuthSession | null;
+  lastActivityAt: number;
+}
+
+export type RestoreSessionResult =
+  | { status: 'restored'; session: AuthSession; impersonatingAdmin: CustomerProfile | null }
+  | { status: 'expired_inactivity' }
+  | { status: 'none' };
+
+function readPersistedAuthState(): PersistedAuthState | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedAuthState>;
+    if (
+      !parsed ||
+      !parsed.session ||
+      typeof parsed.session.accessToken !== 'string' ||
+      typeof parsed.session.refreshToken !== 'string' ||
+      !parsed.session.customer
+    ) {
+      return null;
+    }
+    return {
+      session: parsed.session,
+      adminBackupSession: parsed.adminBackupSession ?? null,
+      lastActivityAt:
+        typeof parsed.lastActivityAt === 'number' && Number.isFinite(parsed.lastActivityAt)
+          ? parsed.lastActivityAt
+          : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedAuthState(state: PersistedAuthState | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!state) {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(state));
+    }
+  } catch {
+    // ignore storage quota / private mode restrictions
+  }
+}
+
 class ApiClient {
   private accessToken: string | null = null;
   private refreshToken: string | null = null;
   private expiresAt: string | null = null;
   private currentCustomer: CustomerProfile | null = null;
   private adminBackupSession: AuthSession | null = null;
+  private lastActivityAt: number = Date.now();
+  private lastActivitySavedAt = 0;
   private onSessionChange:
     | ((session: { expiresAt: string | null; customer?: CustomerProfile }) => void)
     | null = null;
   private onUnauthorized: (() => void) | null = null;
   private refreshingPromise: Promise<boolean> | null = null;
+  private restorePromise: Promise<RestoreSessionResult> | null = null;
 
   configureCallbacks(opts: {
     onSessionChange: (session: { expiresAt: string | null; customer?: CustomerProfile }) => void;
@@ -97,18 +155,58 @@ class ApiClient {
     this.onUnauthorized = opts.onUnauthorized;
   }
 
-  setSession(session: AuthSession | null) {
+  private persistCurrentState(): void {
+    if (!this.accessToken || !this.refreshToken || !this.expiresAt || !this.currentCustomer) {
+      writePersistedAuthState(null);
+      return;
+    }
+    writePersistedAuthState({
+      session: {
+        accessToken: this.accessToken,
+        refreshToken: this.refreshToken,
+        expiresAt: this.expiresAt,
+        customer: this.currentCustomer,
+      },
+      adminBackupSession: this.adminBackupSession,
+      lastActivityAt: this.lastActivityAt,
+    });
+    this.lastActivitySavedAt = Date.now();
+  }
+
+  touchActivity(forcePersist = false): void {
+    const now = Date.now();
+    this.lastActivityAt = now;
+    if (!this.accessToken) return;
+    if (forcePersist || now - this.lastActivitySavedAt >= 15_000) {
+      this.persistCurrentState();
+    }
+  }
+
+  getLastActivityAt(): number {
+    const persisted = readPersistedAuthState();
+    if (persisted && persisted.lastActivityAt > this.lastActivityAt) {
+      this.lastActivityAt = persisted.lastActivityAt;
+    }
+    return this.lastActivityAt;
+  }
+
+  setSession(session: AuthSession | null, opts?: { preserveActivity?: boolean }) {
     if (!session) {
       this.accessToken = null;
       this.refreshToken = null;
       this.expiresAt = null;
       this.currentCustomer = null;
+      writePersistedAuthState(null);
       return;
     }
     this.accessToken = session.accessToken;
     this.refreshToken = session.refreshToken;
     this.expiresAt = session.expiresAt;
     this.currentCustomer = session.customer;
+    if (!opts?.preserveActivity) {
+      this.lastActivityAt = Date.now();
+    }
+    this.persistCurrentState();
   }
 
   private isNearExpiry(): boolean {
@@ -116,7 +214,139 @@ class ApiClient {
     return new Date(this.expiresAt).getTime() - Date.now() < 5 * 60 * 1000;
   }
 
-  async renewJwtSession(): Promise<AuthSession | null> {
+  async restoreSession(): Promise<RestoreSessionResult> {
+    if (this.accessToken && this.refreshToken && this.expiresAt && this.currentCustomer) {
+      if (Date.now() - this.getLastActivityAt() >= SESSION_INACTIVITY_LIMIT_MS) {
+        await this.logout();
+        return { status: 'expired_inactivity' };
+      }
+      return {
+        status: 'restored',
+        session: {
+          accessToken: this.accessToken,
+          refreshToken: this.refreshToken,
+          expiresAt: this.expiresAt,
+          customer: this.currentCustomer,
+        },
+        impersonatingAdmin: this.adminBackupSession?.customer ?? null,
+      };
+    }
+
+    if (this.restorePromise) return this.restorePromise;
+
+    this.restorePromise = (async (): Promise<RestoreSessionResult> => {
+      const persisted = readPersistedAuthState();
+      if (!persisted) return { status: 'none' };
+
+      if (Date.now() - persisted.lastActivityAt >= SESSION_INACTIVITY_LIMIT_MS) {
+        const tokensToRevoke = [
+          persisted.session.refreshToken,
+          persisted.adminBackupSession?.refreshToken,
+        ].filter((t): t is string => Boolean(t));
+        writePersistedAuthState(null);
+        for (const token of tokensToRevoke) {
+          try {
+            await safeFetch(apiUrl('/api/auth/logout'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ refreshToken: token }),
+            });
+          } catch {
+            // ignore
+          }
+        }
+        return { status: 'expired_inactivity' };
+      }
+
+      // Hydrate into memory
+      this.adminBackupSession = persisted.adminBackupSession;
+      this.lastActivityAt = persisted.lastActivityAt;
+      this.accessToken = persisted.session.accessToken;
+      this.refreshToken = persisted.session.refreshToken;
+      this.expiresAt = persisted.session.expiresAt;
+      this.currentCustomer = persisted.session.customer;
+
+      try {
+        // Refresh access token first if expired or within 5 min of expiry
+        if (this.isNearExpiry()) {
+          const renewed = await this.renewJwtSession(true);
+          if (!renewed) {
+            this.adminBackupSession = null;
+            this.setSession(null);
+            return { status: 'none' };
+          }
+          this.touchActivity(true);
+          return {
+            status: 'restored',
+            session: renewed,
+            impersonatingAdmin: this.adminBackupSession?.customer ?? null,
+          };
+        }
+
+        // Verify access token & pull latest customer profile from /api/auth/me
+        const headers = new Headers();
+        headers.set('Authorization', `Bearer ${this.accessToken}`);
+        const res = await safeFetch(apiUrl('/api/auth/me'), { headers });
+
+        if (res.status === 401) {
+          const renewed = await this.renewJwtSession(true);
+          if (!renewed) {
+            this.adminBackupSession = null;
+            this.setSession(null);
+            return { status: 'none' };
+          }
+          this.touchActivity(true);
+          return {
+            status: 'restored',
+            session: renewed,
+            impersonatingAdmin: this.adminBackupSession?.customer ?? null,
+          };
+        }
+
+        if (!res.ok) {
+          this.adminBackupSession = null;
+          this.setSession(null);
+          return { status: 'none' };
+        }
+
+        const data = await safeJson<{ customer: CustomerProfile; expiresAt: string | null }>(res);
+        const restoredSession: AuthSession = {
+          accessToken: this.accessToken!,
+          refreshToken: this.refreshToken!,
+          expiresAt: data.expiresAt || this.expiresAt!,
+          customer: data.customer,
+        };
+        this.setSession(restoredSession);
+        return {
+          status: 'restored',
+          session: restoredSession,
+          impersonatingAdmin: this.adminBackupSession?.customer ?? null,
+        };
+      } catch {
+        // Network temporarily unreachable while token is still within 24h inactivity window:
+        // keep cached session hydrated so user isn't forcibly logged out by a transient network blip
+        if (this.currentCustomer && this.accessToken && this.refreshToken && this.expiresAt) {
+          return {
+            status: 'restored',
+            session: {
+              accessToken: this.accessToken,
+              refreshToken: this.refreshToken,
+              expiresAt: this.expiresAt,
+              customer: this.currentCustomer,
+            },
+            impersonatingAdmin: this.adminBackupSession?.customer ?? null,
+          };
+        }
+        return { status: 'none' };
+      }
+    })().finally(() => {
+      this.restorePromise = null;
+    });
+
+    return this.restorePromise;
+  }
+
+  async renewJwtSession(silent = false): Promise<AuthSession | null> {
     if (!this.refreshToken) return null;
     let res: Response;
     try {
@@ -129,8 +359,9 @@ class ApiClient {
       return null;
     }
     if (!res.ok) {
+      this.adminBackupSession = null;
       this.setSession(null);
-      this.onUnauthorized?.();
+      if (!silent) this.onUnauthorized?.();
       return null;
     }
     const session = await safeJson<AuthSession>(res);
@@ -158,6 +389,7 @@ class ApiClient {
     allowRetry = true
   ): Promise<T> {
     await this.ensureFreshToken();
+    this.touchActivity();
 
     const headers = new Headers(options.headers);
     if (!headers.has('Content-Type') && options.body) {
@@ -182,7 +414,11 @@ class ApiClient {
       } catch {
         // ignore
       }
-      if (res.status === 401) this.onUnauthorized?.();
+      if (res.status === 401) {
+        this.adminBackupSession = null;
+        this.setSession(null);
+        this.onUnauthorized?.();
+      }
       throw new Error(localizeErrorMessage(msg, `Chyba serveru (${res.status})`));
     }
 
@@ -213,6 +449,7 @@ class ApiClient {
     if (!res.ok) {
       throw new Error(localizeErrorMessage(data?.error, 'Neplatný e-mail nebo heslo.'));
     }
+    this.adminBackupSession = null;
     this.setSession(data);
     return data;
   }
@@ -221,6 +458,8 @@ class ApiClient {
     const tokensToRevoke = [this.refreshToken, this.adminBackupSession?.refreshToken].filter(
       (t): t is string => Boolean(t)
     );
+    this.adminBackupSession = null;
+    this.setSession(null);
     for (const token of tokensToRevoke) {
       try {
         await safeFetch(apiUrl('/api/auth/logout'), {
@@ -232,8 +471,6 @@ class ApiClient {
         // ignore
       }
     }
-    this.adminBackupSession = null;
-    this.setSession(null);
   }
 
   async adminImpersonateUser(userId: string): Promise<AuthSession> {
@@ -278,6 +515,8 @@ class ApiClient {
       method: 'PATCH',
       body: JSON.stringify(partial),
     });
+    this.currentCustomer = res.customer;
+    this.persistCurrentState();
     return res.customer;
   }
 
