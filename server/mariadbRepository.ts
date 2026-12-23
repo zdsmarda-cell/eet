@@ -22,6 +22,7 @@ import { hashPassword, sha256Hex } from './auth.ts';
 import {
   formatCzechYymmdd,
   normalizeBankAccountInput,
+  normalizeSwiftBic,
   pickRandomUnusedVs,
 } from './bankAccount.ts';
 import type { RuntimeConfig } from './config.ts';
@@ -83,6 +84,7 @@ function mapCustomerRow(row: RowDataPacket): CustomerProfile {
     simulateOffline: Boolean(row.simulate_offline),
     activeRegisterId: row.active_register_id ? String(row.active_register_id) : null,
     iban: String(row.iban || ''),
+    bankSwift: String(row.bank_swift || ''),
     receiptQrMode:
       row.receipt_qr_mode === 'spayd' || row.receipt_qr_mode === 'both'
         ? row.receipt_qr_mode
@@ -115,6 +117,7 @@ function mapRegisterRow(row: RowDataPacket): RegisterItem {
     idProvoz: String(row.id_provoz),
     idPokl: String(row.id_pokl),
     bankAccount: String(row.bank_account || ''),
+    bankSwift: String(row.bank_swift || ''),
     hasCertificate: Boolean(row.has_cert),
     certificateFileName: row.cert_file_name ? String(row.cert_file_name) : null,
     certificateFingerprint: row.cert_fingerprint ? String(row.cert_fingerprint) : null,
@@ -146,7 +149,8 @@ const SCHEMA_STATEMENTS = [
     simulate_offline TINYINT(1) NOT NULL DEFAULT 0,
     active_register_id VARCHAR(64) NULL,
     iban VARCHAR(40) NOT NULL DEFAULT '',
-    receipt_qr_mode ENUM('eet', 'spayd', 'both') NOT NULL DEFAULT 'eet',
+    bank_swift VARCHAR(16) NOT NULL DEFAULT '',
+    receipt_qr_mode ENUM('eet', 'spayd', 'both') NOT NULL DEFAULT 'spayd',
     receipt_footer VARCHAR(255) NOT NULL DEFAULT '',
     paper_width SMALLINT NOT NULL DEFAULT 58,
     diacritics_mode ENUM('ascii', 'cp852', 'utf8') NOT NULL DEFAULT 'ascii',
@@ -167,6 +171,7 @@ const SCHEMA_STATEMENTS = [
     id_provoz VARCHAR(16) NOT NULL DEFAULT '11',
     id_pokl VARCHAR(32) NOT NULL DEFAULT 'POKL-01',
     bank_account VARCHAR(64) NOT NULL DEFAULT '',
+    bank_swift VARCHAR(16) NOT NULL DEFAULT '',
     cert_file_name VARCHAR(200) NULL,
     cert_fingerprint CHAR(64) NULL,
     cert_encrypted_blob MEDIUMTEXT NULL,
@@ -330,7 +335,13 @@ export class MariaDbRepository implements DataStore {
         'ALTER TABLE receipts ADD COLUMN IF NOT EXISTS eet_response_xml MEDIUMTEXT NULL AFTER eet_json_payload'
       );
       await conn.execute(
+        "ALTER TABLE customers ADD COLUMN IF NOT EXISTS bank_swift VARCHAR(16) NOT NULL DEFAULT '' AFTER iban"
+      );
+      await conn.execute(
         "ALTER TABLE registers ADD COLUMN IF NOT EXISTS bank_account VARCHAR(64) NOT NULL DEFAULT '' AFTER id_pokl"
+      );
+      await conn.execute(
+        "ALTER TABLE registers ADD COLUMN IF NOT EXISTS bank_swift VARCHAR(16) NOT NULL DEFAULT '' AFTER bank_account"
       );
       await conn.execute(
         'ALTER TABLE receipts ADD COLUMN IF NOT EXISTS variable_symbol VARCHAR(16) NULL AFTER receipt_number'
@@ -584,6 +595,7 @@ export class MariaDbRepository implements DataStore {
       ['simulateOffline', 'simulate_offline', (v) => (v ? 1 : 0)],
       ['activeRegisterId', 'active_register_id', (v) => (v === null ? null : String(v))],
       ['iban', 'iban', (v) => String(v)],
+      ['bankSwift', 'bank_swift', (v) => normalizeSwiftBic(String(v))],
       ['receiptQrMode', 'receipt_qr_mode', (v) => String(v)],
       ['receiptFooter', 'receipt_footer', (v) => String(v)],
       ['paperWidth', 'paper_width', (v) => Number(v)],
@@ -624,7 +636,7 @@ export class MariaDbRepository implements DataStore {
 
   async listRegisters(customerId: string): Promise<RegisterItem[]> {
     const [rows] = await this.pool.execute<RowDataPacket[]>(
-      `SELECT id, name, id_provoz, id_pokl, bank_account, cert_file_name, cert_fingerprint,
+      `SELECT id, name, id_provoz, id_pokl, bank_account, bank_swift, cert_file_name, cert_fingerprint,
               (cert_encrypted_blob IS NOT NULL) AS has_cert,
               cert_uploaded_at, active, created_at
        FROM registers
@@ -654,6 +666,7 @@ export class MariaDbRepository implements DataStore {
       idProvoz: '11',
       idPokl: 'POKL-01',
       bankAccount: '',
+      bankSwift: '',
       hasCertificate: false,
       certificateFileName: null,
       certificateFingerprint: null,
@@ -682,6 +695,7 @@ export class MariaDbRepository implements DataStore {
     idProvoz: string;
     idPokl: string;
     bankAccount?: string;
+    bankSwift?: string;
     certificateFileName?: string | null;
     certificateBase64?: string | null;
     certificatePassphrase?: string;
@@ -696,12 +710,13 @@ export class MariaDbRepository implements DataStore {
       ? encryptCertificatePayload(params.certificateBase64!, params.certificatePassphrase ?? '')
       : null;
     const bankAccount = normalizeBankAccountInput(params.bankAccount ?? '');
+    const bankSwift = normalizeSwiftBic(params.bankSwift);
 
     await this.pool.execute(
       `INSERT INTO registers (
-        id, customer_id, name, id_provoz, id_pokl, bank_account,
+        id, customer_id, name, id_provoz, id_pokl, bank_account, bank_swift,
         cert_file_name, cert_fingerprint, cert_encrypted_blob, cert_uploaded_at, active, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
       [
         id,
         params.customerId,
@@ -709,6 +724,7 @@ export class MariaDbRepository implements DataStore {
         params.idProvoz.trim() || '11',
         params.idPokl.trim() || 'POKL-01',
         bankAccount,
+        bankSwift,
         certFileName,
         certFingerprint,
         certEncrypted,
@@ -728,6 +744,7 @@ export class MariaDbRepository implements DataStore {
       idProvoz: params.idProvoz.trim() || '11',
       idPokl: params.idPokl.trim() || 'POKL-01',
       bankAccount,
+      bankSwift,
       hasCertificate: hasCert,
       certificateFileName: certFileName,
       certificateFingerprint: certFingerprint,
@@ -745,6 +762,7 @@ export class MariaDbRepository implements DataStore {
       idProvoz?: string;
       idPokl?: string;
       bankAccount?: string;
+      bankSwift?: string;
       active?: boolean;
       certificateFileName?: string | null;
       certificateBase64?: string | null;
@@ -770,6 +788,10 @@ export class MariaDbRepository implements DataStore {
     if (patch.bankAccount !== undefined) {
       sets.push('bank_account = ?');
       values.push(normalizeBankAccountInput(patch.bankAccount));
+    }
+    if (patch.bankSwift !== undefined) {
+      sets.push('bank_swift = ?');
+      values.push(normalizeSwiftBic(patch.bankSwift));
     }
     if (patch.active !== undefined) {
       sets.push('active = ?');
@@ -801,7 +823,7 @@ export class MariaDbRepository implements DataStore {
     }
 
     const [rows] = await this.pool.execute<RowDataPacket[]>(
-      `SELECT id, name, id_provoz, id_pokl, bank_account, cert_file_name, cert_fingerprint,
+      `SELECT id, name, id_provoz, id_pokl, bank_account, bank_swift, cert_file_name, cert_fingerprint,
               (cert_encrypted_blob IS NOT NULL) AS has_cert,
               cert_uploaded_at, active, created_at
        FROM registers WHERE id = ? AND customer_id = ? LIMIT 1`,

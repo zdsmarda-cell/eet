@@ -67,6 +67,7 @@ export interface DataStore {
     idProvoz: string;
     idPokl: string;
     bankAccount?: string;
+    bankSwift?: string;
     certificateFileName?: string | null;
     certificateBase64?: string | null;
     certificatePassphrase?: string;
@@ -79,6 +80,7 @@ export interface DataStore {
       idProvoz?: string;
       idPokl?: string;
       bankAccount?: string;
+      bankSwift?: string;
       active?: boolean;
       certificateFileName?: string | null;
       certificateBase64?: string | null;

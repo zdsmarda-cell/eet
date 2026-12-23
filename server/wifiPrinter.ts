@@ -231,25 +231,13 @@ export function buildServerReceiptEscPos(receipt: ReceiptDetail, customer: Custo
     }
   }
 
-  sep('-');
-  const qrSize = customer.paperWidth === 80 ? 6 : 5;
-  const showSpayd =
-    (customer.receiptQrMode === 'spayd' ||
-      customer.receiptQrMode === 'both' ||
-      receipt.paymentMethod === 'qr') &&
-    Boolean(receipt.spaydPayload);
-  const showEet = customer.receiptQrMode === 'eet' || customer.receiptQrMode === 'both' || !showSpayd;
-
-  if (showSpayd && receipt.spaydPayload) {
+  if (receipt.paymentMethod === 'qr' && receipt.spaydPayload) {
+    sep('-');
+    const qrSize = customer.paperWidth === 80 ? 6 : 5;
     align(1);
     line('QR Platba (SPAYD)');
     if (receipt.variableSymbol) line(`VS: ${receipt.variableSymbol}`);
     push(...buildQrEscPosCommands(receipt.spaydPayload, qrSize));
-  }
-  if (showEet && receipt.qrPayload) {
-    align(1);
-    line('Overovaci QR kod');
-    push(...buildQrEscPosCommands(receipt.qrPayload, qrSize));
   }
 
   if (customer.receiptFooter) {

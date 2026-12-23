@@ -209,26 +209,11 @@ export function buildReceiptEscPos(receipt: ReceiptDetail, customer: CustomerPro
     }
   }
 
-  b.divider('-');
   if (receipt.paymentMethod === 'qr' && receipt.spaydPayload) {
+    b.divider('-');
     b.align('center').line('QR PLATBA');
     if (receipt.variableSymbol) b.align('center').line(`VS: ${receipt.variableSymbol}`);
     b.qrCode(receipt.spaydPayload, 5);
-  } else if (customer.receiptQrMode === 'spayd' && receipt.spaydPayload) {
-    b.align('center').line('QR PLATBA');
-    if (receipt.variableSymbol) b.align('center').line(`VS: ${receipt.variableSymbol}`);
-    b.qrCode(receipt.spaydPayload, 5);
-  } else if (customer.receiptQrMode === 'both') {
-    if (receipt.spaydPayload) {
-      b.align('center').line('QR PLATBA');
-      if (receipt.variableSymbol) b.align('center').line(`VS: ${receipt.variableSymbol}`);
-      b.qrCode(receipt.spaydPayload, 4);
-    }
-    b.align('center').line('OVEROVACI QR KOD');
-    b.qrCode(receipt.qrPayload, 4);
-  } else {
-    b.align('center').line('OVEROVACI QR KOD');
-    b.qrCode(receipt.qrPayload, 5);
   }
 
   if (customer.receiptFooter) {
@@ -465,22 +450,11 @@ async function printReceiptViaBrowserWifi(
   receipt: ReceiptDetail,
   customer: CustomerProfile
 ): Promise<void> {
-  const showSpayd =
-    Boolean(receipt.spaydPayload) &&
-    (receipt.paymentMethod === 'qr' ||
-      customer.receiptQrMode === 'spayd' ||
-      customer.receiptQrMode === 'both');
-  const showEetQr =
-    Boolean(receipt.qrPayload) &&
-    (customer.receiptQrMode === 'eet' || customer.receiptQrMode === 'both' || !showSpayd);
+  const showSpayd = receipt.paymentMethod === 'qr' && Boolean(receipt.spaydPayload);
 
   const spaydUrl =
     showSpayd && receipt.spaydPayload
       ? await QRCode.toDataURL(receipt.spaydPayload, { width: 220, margin: 1 })
-      : null;
-  const eetUrl =
-    showEetQr && receipt.qrPayload
-      ? await QRCode.toDataURL(receipt.qrPayload, { width: 220, margin: 1 })
       : null;
 
   await createThermalPrintIframe(customer.paperWidth, (doc, root) => {
@@ -605,20 +579,6 @@ async function printReceiptViaBrowserWifi(
       img.src = spaydUrl;
       img.alt = 'QR platba';
       box.append(img);
-      root.append(box);
-    }
-
-    if (eetUrl) {
-      appendDivider(doc, root);
-      const box = doc.createElement('div');
-      box.className = 'qr-box';
-      const label = doc.createElement('div');
-      label.className = 'bold';
-      label.textContent = 'OVĚŘOVACÍ QR KÓD';
-      const img = doc.createElement('img');
-      img.src = eetUrl;
-      img.alt = 'Ověřovací QR kód';
-      box.append(label, img);
       root.append(box);
     }
 

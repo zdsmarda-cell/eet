@@ -17,22 +17,33 @@ import type {
   EetMode,
   PaperWidth,
   PrinterConnectionState,
-  ReceiptQrMode,
   RegisterItem,
 } from '../types';
 import { apiClient } from '../lib/apiClient';
-import { toCzechIban } from '../lib/spayd';
+import {
+  formatCzechBankAccountParts,
+  parseCzechBankAccountParts,
+  validateCzechBankAccountParts,
+  type CzechBankAccountParts,
+} from '../lib/spayd';
 import { formatDateTimeCs } from '../lib/format';
 import {
   fieldControlClass,
   validateIco,
-  validateOptionalIban,
   validateOptionalUrl,
   validateRequired,
   type FieldErrors,
 } from '../lib/validation';
+import { CzechBankAccountFields } from './CzechBankAccountFields';
 
-type SettingsField = 'stallName' | 'ico' | 'iban' | 'eetCustomUrl';
+type SettingsField =
+  | 'stallName'
+  | 'ico'
+  | 'prefix'
+  | 'accountNumber'
+  | 'bankCode'
+  | 'swift'
+  | 'eetCustomUrl';
 
 interface SettingsViewProps {
   customer: CustomerProfile;
@@ -58,6 +69,9 @@ export function SettingsView({
   onOpenPrinterModal,
 }: SettingsViewProps) {
   const [form, setForm] = useState(customer);
+  const [bankParts, setBankParts] = useState<CzechBankAccountParts>(() =>
+    parseCzechBankAccountParts(customer.iban, customer.bankSwift)
+  );
   const [fieldErrors, setFieldErrors] = useState<FieldErrors<SettingsField>>({});
   const [saving, setSaving] = useState(false);
   const [renewing, setRenewing] = useState(false);
@@ -66,6 +80,7 @@ export function SettingsView({
 
   useEffect(() => {
     setForm(customer);
+    setBankParts(parseCzechBankAccountParts(customer.iban, customer.bankSwift));
     setFieldErrors({});
   }, [customer]);
 
@@ -78,8 +93,6 @@ export function SettingsView({
     });
   };
 
-  const derivedFallbackIban = toCzechIban(form.iban);
-  const ibanOk = Boolean(derivedFallbackIban);
   const isPrinterReady =
     printerState.status === 'connected' || printerState.status === 'virtual';
 
@@ -93,8 +106,8 @@ export function SettingsView({
     if (stallErr) errors.stallName = stallErr;
     const icoErr = validateIco(form.ico, false);
     if (icoErr) errors.ico = icoErr;
-    const ibanErr = validateOptionalIban(form.iban);
-    if (ibanErr) errors.iban = ibanErr;
+    const bankErrs = validateCzechBankAccountParts(bankParts);
+    Object.assign(errors, bankErrs);
     const urlErr = validateOptionalUrl(form.eetCustomUrl);
     if (urlErr) errors.eetCustomUrl = urlErr;
 
@@ -107,7 +120,12 @@ export function SettingsView({
     setSaving(true);
     try {
       const { id: _id, email: _email, role: _role, createdAt: _ca, ...patch } = form;
-      await onSaveSettings({ ...patch, ico: patch.ico.replace(/\s+/g, '') });
+      await onSaveSettings({
+        ...patch,
+        ico: patch.ico.replace(/\s+/g, ''),
+        iban: formatCzechBankAccountParts(bankParts),
+        bankSwift: bankParts.swift.trim().toUpperCase(),
+      });
     } finally {
       setSaving(false);
     }
@@ -271,6 +289,7 @@ export function SettingsView({
                   {activeRegister.bankAccount ? (
                     <span className="font-mono font-semibold text-slate-800">
                       {activeRegister.bankAccount}
+                      {activeRegister.bankSwift ? ` · SWIFT: ${activeRegister.bankSwift}` : ''}
                     </span>
                   ) : (
                     'nenastaven — nastavte jej v Administrace → Pokladny & certifikáty'
@@ -536,70 +555,28 @@ export function SettingsView({
             />
           </label>
 
-          <div>
-            <span className="block text-xs font-semibold text-slate-700">
-              QR kód na účtence
-            </span>
-            <div className="mt-1.5 grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
-              {(
-                [
-                  { id: 'eet', label: 'Ověření EET' },
-                  { id: 'spayd', label: 'QR Platba' },
-                  { id: 'both', label: 'Oba QR' },
-                ] as Array<{ id: ReceiptQrMode; label: string }>
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setForm({ ...form, receiptQrMode: opt.id })}
-                  className={`min-h-[38px] rounded-lg px-2 text-xs font-semibold ${
-                    form.receiptQrMode === opt.id
-                      ? 'bg-white text-slate-950 shadow-xs'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+          <div className="rounded-xl border border-slate-200 bg-[#f4f5f7] px-3.5 py-2.5 text-xs text-slate-600">
+            QR kód se na účtence i displeji zobrazuje výhradně jako{' '}
+            <span className="font-semibold text-slate-900">platební QR (SPAYD)</span> a pouze při
+            volbě platby QR kódem. Při platbě hotově se žádný QR kód nezobrazuje ani netiskne.
           </div>
 
-          <div>
-            <label htmlFor="iban-input" className="block text-xs font-semibold text-slate-700">
-              Výchozí číslo účtu / IBAN (záloha pro QR Platbu)
-            </label>
-            <input
-              id="iban-input"
-              type="text"
-              aria-invalid={Boolean(fieldErrors.iban || (form.iban.trim() && !ibanOk))}
-              value={form.iban}
-              onChange={(e) => {
-                setForm({ ...form, iban: e.target.value });
-                clearFieldErr('iban');
-              }}
-              placeholder="19-2000145399/0800 nebo CZ6508000000192000145399"
-              className={fieldControlClass(
-                Boolean(fieldErrors.iban || (form.iban.trim() && !ibanOk)),
-                'mt-1.5 min-h-[44px] w-full rounded-xl border px-3 font-mono text-sm focus:outline-none'
-              )}
-            />
-            {fieldErrors.iban ? (
-              <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
-                {fieldErrors.iban}
-              </p>
-            ) : form.iban.trim() ? (
-              <p className={`mt-1 text-xs font-medium ${ibanOk ? 'text-teal-700' : 'text-rose-700'}`}>
-                {ibanOk
-                  ? `Platný účet · IBAN: ${derivedFallbackIban}`
-                  : 'Zadejte platné české číslo účtu (např. 19-2000145399/0800) nebo český IBAN.'}
-              </p>
-            ) : (
-              <p className="mt-1 text-[11px] text-slate-500">
-                Použije se jen tehdy, pokud aktivní pokladna nemá nastavené vlastní číslo účtu v
-                sekci Administrace → Pokladny & certifikáty.
-              </p>
-            )}
-          </div>
+          <CzechBankAccountFields
+            value={bankParts}
+            onChange={(next, changedKey) => {
+              setBankParts(next);
+              clearFieldErr(changedKey);
+              if (changedKey === 'bankCode') clearFieldErr('swift');
+            }}
+            errors={{
+              prefix: fieldErrors.prefix,
+              accountNumber: fieldErrors.accountNumber,
+              bankCode: fieldErrors.bankCode,
+              swift: fieldErrors.swift,
+            }}
+            label="Výchozí bankovní účet (záloha pro QR platby)"
+            helperText="Použije se jen tehdy, pokud aktivní pokladna nemá nastavený vlastní účet v Administrace → Pokladny & certifikáty. Po zadání kódu banky se SWIFT doplní automaticky."
+          />
         </section>
 
         {/* 3. Company Identification & Structured Address */}

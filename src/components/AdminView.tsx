@@ -41,16 +41,22 @@ import {
   formatTimeOnlyCs,
   paymentMethodLabel,
 } from '../lib/format';
-import { toCzechIban } from '../lib/spayd';
+import {
+  formatCzechBankAccountParts,
+  parseCzechBankAccountParts,
+  toCzechIban,
+  validateCzechBankAccountParts,
+  type CzechBankAccountParts,
+} from '../lib/spayd';
 import {
   fieldControlClass,
   localizeErrorMessage,
   validateIco,
-  validateOptionalBankAccount,
   validateOptionalUrl,
   validateRequired,
   type FieldErrors,
 } from '../lib/validation';
+import { CzechBankAccountFields } from './CzechBankAccountFields';
 
 interface AdminViewProps {
   customer: CustomerProfile;
@@ -82,7 +88,15 @@ interface AdminViewProps {
 
 type AdminSection = 'sales' | 'registers' | 'company';
 type CompanyField = 'stallName' | 'ico' | 'eetCustomUrl';
-type RegisterField = 'name' | 'idProvoz' | 'idPokl' | 'bankAccount' | 'certificate';
+type RegisterField =
+  | 'name'
+  | 'idProvoz'
+  | 'idPokl'
+  | 'prefix'
+  | 'accountNumber'
+  | 'bankCode'
+  | 'swift'
+  | 'certificate';
 
 interface DayReceiptsState {
   items: ReceiptListItem[];
@@ -145,7 +159,7 @@ export function AdminView({
     name: string;
     idProvoz: string;
     idPokl: string;
-    bankAccount: string;
+    bankParts: CzechBankAccountParts;
     existingCertName: string | null;
     certFileName: string | null;
     certBase64: string | null;
@@ -400,13 +414,15 @@ export function AdminView({
     if (provErr) errors.idProvoz = provErr;
     const poklErr = validateRequired(regModal.idPokl, 'Zadejte ID pokladny (např. POKL-01).');
     if (poklErr) errors.idPokl = poklErr;
-    const bankErr = validateOptionalBankAccount(regModal.bankAccount);
-    if (bankErr) errors.bankAccount = bankErr;
+    Object.assign(errors, validateCzechBankAccountParts(regModal.bankParts));
 
     if (Object.keys(errors).length > 0) {
       setRegErrors(errors);
       return;
     }
+
+    const formattedAccount = formatCzechBankAccountParts(regModal.bankParts);
+    const formattedSwift = regModal.bankParts.swift.trim().toUpperCase();
 
     setRegErrors({});
     setSavingReg(true);
@@ -416,7 +432,8 @@ export function AdminView({
           name: regModal.name.trim(),
           idProvoz: regModal.idProvoz.trim(),
           idPokl: regModal.idPokl.trim(),
-          bankAccount: regModal.bankAccount.trim(),
+          bankAccount: formattedAccount,
+          bankSwift: formattedSwift,
           certificateFileName: regModal.certFileName,
           certificateBase64: regModal.certBase64,
           certificatePassphrase: regModal.certPassphrase,
@@ -427,7 +444,8 @@ export function AdminView({
           name: regModal.name.trim(),
           idProvoz: regModal.idProvoz.trim(),
           idPokl: regModal.idPokl.trim(),
-          bankAccount: regModal.bankAccount.trim(),
+          bankAccount: formattedAccount,
+          bankSwift: formattedSwift,
           certificateFileName: regModal.certFileName ?? undefined,
           certificateBase64: regModal.certBase64 ?? undefined,
           certificatePassphrase: regModal.certPassphrase,
@@ -439,8 +457,11 @@ export function AdminView({
       await onRegistersChanged();
     } catch (err) {
       const msg = localizeErrorMessage(err, 'Nepodařilo se uložit pokladnu.');
-      if (msg.toLowerCase().includes('účt') || msg.toLowerCase().includes('iban')) {
-        setRegErrors({ bankAccount: msg });
+      const lower = msg.toLowerCase();
+      if (lower.includes('swift') || lower.includes('bic')) {
+        setRegErrors({ swift: msg });
+      } else if (lower.includes('účt') || lower.includes('iban')) {
+        setRegErrors({ accountNumber: msg });
       } else {
         onToast(msg);
       }
@@ -1052,7 +1073,7 @@ export function AdminView({
                   name: '',
                   idProvoz: '11',
                   idPokl: `POKL-0${registers.length + 1}`,
-                  bankAccount: '',
+                  bankParts: { prefix: '', accountNumber: '', bankCode: '', swift: '' },
                   existingCertName: null,
                   certFileName: null,
                   certBase64: null,
@@ -1110,13 +1131,14 @@ export function AdminView({
                             </div>
                             <div className="font-mono font-semibold text-slate-900">
                               {reg.bankAccount}
+                              {reg.bankSwift ? ` · SWIFT: ${reg.bankSwift}` : ''}
                             </div>
-                            {toCzechIban(reg.bankAccount) &&
-                              toCzechIban(reg.bankAccount) !== reg.bankAccount.replace(/\s+/g, '').toUpperCase() && (
-                                <div className="font-mono text-[10px] text-teal-800">
-                                  IBAN: {toCzechIban(reg.bankAccount)}
-                                </div>
-                              )}
+                            {toCzechIban(reg.bankAccount) && (
+                              <div className="font-mono text-[10px] text-teal-800">
+                                IBAN: {toCzechIban(reg.bankAccount)}
+                                {reg.bankSwift ? `+${reg.bankSwift}` : ''}
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <div className="text-amber-800">
@@ -1179,7 +1201,7 @@ export function AdminView({
                               name: reg.name,
                               idProvoz: reg.idProvoz,
                               idPokl: reg.idPokl,
-                              bankAccount: reg.bankAccount || '',
+                              bankParts: parseCzechBankAccountParts(reg.bankAccount, reg.bankSwift),
                               existingCertName: reg.certificateFileName,
                               certFileName: null,
                               certBase64: null,
@@ -1650,49 +1672,22 @@ export function AdminView({
                 </div>
               </div>
 
-              <div>
-                <label htmlFor="reg-bank" className="block text-xs font-semibold text-slate-700">
-                  Číslo účtu pro QR platbu (český formát nebo IBAN)
-                </label>
-                <input
-                  id="reg-bank"
-                  type="text"
-                  aria-invalid={Boolean(regErrors.bankAccount)}
-                  value={regModal.bankAccount}
-                  onChange={(e) => {
-                    setRegModal({ ...regModal, bankAccount: e.target.value });
-                    clearRegErr('bankAccount');
-                  }}
-                  placeholder="19-2000145399/0800 nebo CZ6508000000192000145399"
-                  className={fieldControlClass(
-                    Boolean(regErrors.bankAccount),
-                    'mt-1.5 min-h-[44px] w-full rounded-xl border px-3.5 font-mono text-xs focus:outline-none'
-                  )}
-                />
-                {regErrors.bankAccount ? (
-                  <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
-                    {regErrors.bankAccount}
-                  </p>
-                ) : regModal.bankAccount.trim() ? (
-                  (() => {
-                    const derived = toCzechIban(regModal.bankAccount);
-                    return derived ? (
-                      <p className="mt-1 font-mono text-[11px] font-medium text-teal-700">
-                        Platný účet pro QR · IBAN: {derived}
-                      </p>
-                    ) : (
-                      <p className="mt-1 text-xs font-medium text-rose-700">
-                        Zadejte platné české číslo účtu (např. 19-2000145399/0800) nebo český IBAN.
-                      </p>
-                    );
-                  })()
-                ) : (
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Tento účet se použije v platebním QR kódu u každé účtenky vystavené z této
-                    pokladny.
-                  </p>
-                )}
-              </div>
+              <CzechBankAccountFields
+                value={regModal.bankParts}
+                onChange={(next, changedKey) => {
+                  setRegModal({ ...regModal, bankParts: next });
+                  clearRegErr(changedKey);
+                  if (changedKey === 'bankCode') clearRegErr('swift');
+                }}
+                errors={{
+                  prefix: regErrors.prefix,
+                  accountNumber: regErrors.accountNumber,
+                  bankCode: regErrors.bankCode,
+                  swift: regErrors.swift,
+                }}
+                label="Bankovní účet pokladny pro QR platby (SPAYD)"
+                helperText="Zadejte předčíslí (volitelné), číslo účtu, kód banky a SWIFT/BIC (doplní se automaticky dle ČNB). Tento účet se vloží do QR platby u každé účtenky z této pokladny."
+              />
 
               {/* Certificate Upload Box */}
               <div

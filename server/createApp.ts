@@ -17,8 +17,10 @@ import {
   type AuthenticatedRequest,
 } from './auth.ts';
 import {
+  isValidSwiftBic,
   isValidVariableSymbolForDate,
   normalizeBankAccountInput,
+  normalizeSwiftBic,
   toCzechIban,
 } from './bankAccount.ts';
 import type { RuntimeConfig } from './config.ts';
@@ -68,6 +70,21 @@ function validateOptionalBankAccountServer(raw: unknown): { value?: string; erro
     return {
       error:
         'Zadejte platné české číslo účtu (např. 19-2000145399/0800) nebo platný český IBAN (CZ + 22 číslic).',
+    };
+  }
+  return { value: normalized };
+}
+
+function validateOptionalSwiftServer(raw: unknown): { value?: string; error?: string } {
+  if (raw === undefined) return {};
+  if (typeof raw !== 'string') {
+    return { error: 'Neplatný formát SWIFT / BIC kódu.' };
+  }
+  const normalized = normalizeSwiftBic(raw).slice(0, 16);
+  if (!normalized) return { value: '' };
+  if (!isValidSwiftBic(normalized)) {
+    return {
+      error: 'Zadejte platný SWIFT / BIC kód banky (8 nebo 11 znaků, např. GIBACZPX).',
     };
   }
   return { value: normalized };
@@ -185,6 +202,9 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     }
     if (typeof body.iban === 'string') {
       patch.iban = normalizeBankAccountInput(body.iban).slice(0, 40);
+    }
+    if (typeof body.bankSwift === 'string') {
+      patch.bankSwift = normalizeSwiftBic(body.bankSwift).slice(0, 16);
     }
     if (
       body.receiptQrMode === 'eet' ||
@@ -341,6 +361,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         res.status(400).json({ error: ibanCheck.error });
         return;
       }
+      const swiftCheck = validateOptionalSwiftServer(body.bankSwift);
+      if (swiftCheck.error) {
+        res.status(400).json({ error: swiftCheck.error });
+        return;
+      }
       const patch = extractCustomerSettingsPatch(body);
       const updated = await store.updateCustomerProfile(req.customerId!, patch);
       if (!updated) {
@@ -449,6 +474,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const ibanCheck = validateOptionalBankAccountServer(body.iban);
       if (ibanCheck.error) {
         res.status(400).json({ error: ibanCheck.error });
+        return;
+      }
+      const swiftCheck = validateOptionalSwiftServer(body.bankSwift);
+      if (swiftCheck.error) {
+        res.status(400).json({ error: swiftCheck.error });
         return;
       }
       const patch: Partial<Omit<CustomerProfile, 'id' | 'createdAt'>> & { password?: string } =
@@ -575,6 +605,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const idProvoz = typeof req.body?.idProvoz === 'string' ? req.body.idProvoz.trim() : '11';
       const idPokl = typeof req.body?.idPokl === 'string' ? req.body.idPokl.trim() : 'POKL-01';
       const bankCheck = validateOptionalBankAccountServer(req.body?.bankAccount);
+      const swiftCheck = validateOptionalSwiftServer(req.body?.bankSwift);
       const certificateFileName =
         typeof req.body?.certificateFileName === 'string' ? req.body.certificateFileName : null;
       const certificateBase64 =
@@ -588,6 +619,10 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       }
       if (bankCheck.error) {
         res.status(400).json({ error: bankCheck.error });
+        return;
+      }
+      if (swiftCheck.error) {
+        res.status(400).json({ error: swiftCheck.error });
         return;
       }
       if (certificateBase64 && certificateBase64.length > 1_500_000) {
@@ -614,6 +649,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         idProvoz,
         idPokl,
         bankAccount: bankCheck.value ?? '',
+        bankSwift: swiftCheck.value ?? '',
         certificateFileName,
         certificateBase64,
         certificatePassphrase,
@@ -633,6 +669,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const bankCheck = validateOptionalBankAccountServer(body.bankAccount);
       if (bankCheck.error) {
         res.status(400).json({ error: bankCheck.error });
+        return;
+      }
+      const swiftCheck = validateOptionalSwiftServer(body.bankSwift);
+      if (swiftCheck.error) {
+        res.status(400).json({ error: swiftCheck.error });
         return;
       }
       if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 1_500_000) {
@@ -661,6 +702,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         idProvoz: typeof body.idProvoz === 'string' ? body.idProvoz : undefined,
         idPokl: typeof body.idPokl === 'string' ? body.idPokl : undefined,
         bankAccount: bankCheck.value,
+        bankSwift: swiftCheck.value,
         active: typeof body.active === 'boolean' ? body.active : undefined,
         certificateFileName:
           typeof body.certificateFileName === 'string' ? body.certificateFileName : undefined,
@@ -712,6 +754,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const idProvoz = typeof req.body?.idProvoz === 'string' ? req.body.idProvoz.trim() : '11';
       const idPokl = typeof req.body?.idPokl === 'string' ? req.body.idPokl.trim() : 'POKL-01';
       const bankCheck = validateOptionalBankAccountServer(req.body?.bankAccount);
+      const swiftCheck = validateOptionalSwiftServer(req.body?.bankSwift);
       const certificateFileName =
         typeof req.body?.certificateFileName === 'string' ? req.body.certificateFileName : null;
       const certificateBase64 =
@@ -725,6 +768,10 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       }
       if (bankCheck.error) {
         res.status(400).json({ error: bankCheck.error });
+        return;
+      }
+      if (swiftCheck.error) {
+        res.status(400).json({ error: swiftCheck.error });
         return;
       }
       if (certificateBase64 && certificateBase64.length > 1_500_000) {
@@ -751,6 +798,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         idProvoz,
         idPokl,
         bankAccount: bankCheck.value ?? '',
+        bankSwift: swiftCheck.value ?? '',
         certificateFileName,
         certificateBase64,
         certificatePassphrase,
@@ -767,6 +815,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const bankCheck = validateOptionalBankAccountServer(body.bankAccount);
       if (bankCheck.error) {
         res.status(400).json({ error: bankCheck.error });
+        return;
+      }
+      const swiftCheck = validateOptionalSwiftServer(body.bankSwift);
+      if (swiftCheck.error) {
+        res.status(400).json({ error: swiftCheck.error });
         return;
       }
       if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 1_500_000) {
@@ -795,6 +848,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         idProvoz: typeof body.idProvoz === 'string' ? body.idProvoz : undefined,
         idPokl: typeof body.idPokl === 'string' ? body.idPokl : undefined,
         bankAccount: bankCheck.value,
+        bankSwift: swiftCheck.value,
         active: typeof body.active === 'boolean' ? body.active : undefined,
         certificateFileName:
           typeof body.certificateFileName === 'string' ? body.certificateFileName : undefined,
@@ -1168,7 +1222,9 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       for (let attempt = 0; attempt < 5; attempt += 1) {
         const { qrPayload, spaydPayload } = buildQrPayloadsServer({
           customer,
+          paymentMethod,
           bankAccount: register.bankAccount,
+          bankSwift: register.bankSwift,
           variableSymbol,
           idProvoz: register.idProvoz,
           idPokl: register.idPokl,
@@ -1329,7 +1385,9 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
 
       const { qrPayload, spaydPayload } = buildQrPayloadsServer({
         customer,
+        paymentMethod: existing.paymentMethod,
         bankAccount: register.bankAccount,
+        bankSwift: register.bankSwift,
         variableSymbol: existing.variableSymbol,
         idProvoz: existing.idProvoz,
         idPokl: existing.idPokl,
@@ -1385,7 +1443,9 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
 
         const { qrPayload, spaydPayload } = buildQrPayloadsServer({
           customer,
+          paymentMethod: r.paymentMethod,
           bankAccount: register.bankAccount,
+          bankSwift: register.bankSwift,
           variableSymbol: r.variableSymbol,
           idProvoz: r.idProvoz,
           idPokl: r.idPokl,
@@ -1449,7 +1509,9 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       let variableSymbol = await store.generateUniqueVariableSymbol(customer.id, createdAt);
       const { qrPayload } = buildQrPayloadsServer({
         customer,
+        paymentMethod: original.paymentMethod,
         bankAccount: register.bankAccount,
+        bankSwift: register.bankSwift,
         variableSymbol,
         idProvoz: register.idProvoz,
         idPokl: register.idPokl,

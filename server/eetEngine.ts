@@ -6,11 +6,12 @@ import type {
   EetRecord,
   EetStructuredData,
   EetTransmissionLog,
+  PaymentMethod,
   RegisterItem,
   VatRate,
   VatSummaryRow,
 } from '../src/types.ts';
-import { toCzechIban } from './bankAccount.ts';
+import { isValidSwiftBic, normalizeSwiftBic, toCzechIban } from './bankAccount.ts';
 import {
   buildSignedEetV4SoapEnvelope,
   formatEetDateTime,
@@ -839,7 +840,9 @@ export async function processServerEetSubmission(params: {
 
 export function buildQrPayloadsServer(params: {
   customer: CustomerProfile;
+  paymentMethod: PaymentMethod;
   bankAccount?: string;
+  bankSwift?: string;
   variableSymbol?: string;
   idProvoz: string;
   idPokl: string;
@@ -850,52 +853,44 @@ export function buildQrPayloadsServer(params: {
 }): { qrPayload: string; spaydPayload?: string } {
   const {
     customer,
+    paymentMethod,
     bankAccount,
+    bankSwift,
     variableSymbol,
-    idProvoz,
-    idPokl,
     receiptNumber,
-    createdAt,
     totalAmount,
-    eet,
   } = params;
-  const dt = new Date(createdAt);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const compactDt = `${dt.getFullYear()}${pad(dt.getMonth() + 1)}${pad(dt.getDate())}T${pad(dt.getHours())}${pad(dt.getMinutes())}${pad(dt.getSeconds())}`;
 
-  const qrFields = [
-    'EET2',
-    `ENV:${eet.environment === 'production' ? 'PROD' : 'PG'}`,
-    `EIC:${customer.dic || customer.ico}`,
-    `EJ:${idProvoz}`,
-    `PK:${idPokl}`,
-    `UC:${receiptNumber}`,
-    `DT:${compactDt}`,
-    `AM:${totalAmount !== null ? totalAmount.toFixed(2) : 'SUM'}`,
-  ];
-
-  if (eet.fik) qrFields.push(`POK:${eet.fik}`);
-  else if (eet.bkp) qrFields.push(`BKP:${eet.bkp}`);
-  else qrFields.push('NOEET');
-
-  const ibanClean = toCzechIban(bankAccount) || toCzechIban(customer.iban);
-  let spaydPayload: string | undefined;
-  if (ibanClean && totalAmount !== null && totalAmount > 0) {
-    const vs = (variableSymbol ?? '').replace(/\D/g, '').slice(0, 10);
-    const asciiName = customer.stallName
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/\*/g, ' ')
-      .slice(0, 48);
-    spaydPayload = [
-      'SPD*1.0',
-      `ACC:${ibanClean}`,
-      `AM:${totalAmount.toFixed(2)}`,
-      'CC:CZK',
-      `MSG:${asciiName} ${receiptNumber}`,
-      ...(vs ? [`X-VS:${vs}`] : []),
-    ].join('*');
+  // Verification EET QR is not required by Czech EET law; only emit SPAYD QR when paymentMethod === 'qr'.
+  if (paymentMethod !== 'qr' || totalAmount === null || totalAmount <= 0) {
+    return { qrPayload: '', spaydPayload: undefined };
   }
 
-  return { qrPayload: qrFields.join('|'), spaydPayload };
+  const registerIban = toCzechIban(bankAccount);
+  const ibanClean = registerIban || toCzechIban(customer.iban);
+  if (!ibanClean) {
+    return { qrPayload: '', spaydPayload: undefined };
+  }
+
+  const rawSwift = registerIban ? bankSwift : customer.bankSwift;
+  const cleanSwift = normalizeSwiftBic(rawSwift);
+  const accValue = isValidSwiftBic(cleanSwift) ? `${ibanClean}+${cleanSwift}` : ibanClean;
+
+  const vs = (variableSymbol ?? '').replace(/\D/g, '').slice(0, 10);
+  const asciiName = customer.stallName
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\*/g, ' ')
+    .slice(0, 48);
+
+  const spaydPayload = [
+    'SPD*1.0',
+    `ACC:${accValue}`,
+    `AM:${totalAmount.toFixed(2)}`,
+    'CC:CZK',
+    `MSG:${asciiName} ${receiptNumber}`,
+    ...(vs ? [`X-VS:${vs}`] : []),
+  ].join('*');
+
+  return { qrPayload: '', spaydPayload };
 }

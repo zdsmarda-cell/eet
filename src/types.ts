@@ -26,6 +26,7 @@ export interface RegisterItem {
   idProvoz: string;
   idPokl: string;
   bankAccount: string;
+  bankSwift: string;
   hasCertificate: boolean;
   certificateFileName: string | null;
   certificateFingerprint: string | null;
@@ -56,6 +57,7 @@ export interface CustomerProfile {
   simulateOffline: boolean;
   activeRegisterId: string | null;
   iban: string;
+  bankSwift: string;
   receiptQrMode: ReceiptQrMode;
   receiptFooter: string;
   paperWidth: PaperWidth;

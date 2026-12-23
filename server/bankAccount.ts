@@ -3,6 +3,48 @@ import crypto from 'node:crypto';
 const PREFIX_WEIGHTS = [10, 5, 8, 4, 2, 1];
 const ACCOUNT_WEIGHTS = [6, 3, 7, 9, 10, 5, 8, 4, 2, 1];
 
+export const CZECH_BANK_SWIFTS: Record<string, string> = {
+  '0100': 'KOMBCZPP',
+  '0300': 'CEKOCZPP',
+  '0600': 'AGBACZPP',
+  '0710': 'CNBACZPP',
+  '0800': 'GIBACZPX',
+  '2010': 'FIOBCZPP',
+  '2020': 'BOTKCZPP',
+  '2060': 'CITFCZPP',
+  '2070': 'MPUBCZPP',
+  '2100': 'HYPOCZPP',
+  '2200': 'PENYCZPP',
+  '2220': 'ARTTCZPP',
+  '2250': 'CTASCZ22',
+  '2260': 'NEZACZPP',
+  '2600': 'CITICZPX',
+  '2700': 'BACXCZPP',
+  '3030': 'AIRACZPP',
+  '3050': 'BPPFCZP1',
+  '3060': 'BPKOCZPP',
+  '3500': 'INGBCZPP',
+  '4000': 'EXPNCZPP',
+  '4300': 'CMZRCZP1',
+  '5500': 'RZBCCZPP',
+  '5800': 'JTBPCZPP',
+  '6000': 'PMBPCZPP',
+  '6100': 'EQBKCZPP',
+  '6200': 'COBACZPX',
+  '6210': 'BREXCZPP',
+  '6300': 'GEBACZPP',
+  '6363': 'PTBNCZPP',
+  '6700': 'SUBACZPP',
+  '6800': 'VBOECZ2X',
+  '7910': 'DEUTCZPX',
+  '8030': 'GENOCZ21',
+  '8040': 'OBKLCZ2X',
+  '8060': 'STSPCZPP',
+  '8090': 'CZEECZPP',
+  '8150': 'MIDLCZPP',
+  '8250': 'BKCHCZPP',
+};
+
 function mod97(digits: string): number {
   let remainder = 0;
   for (let i = 0; i < digits.length; i += 1) {
@@ -18,6 +60,23 @@ function checkCzechMod11(digits: string, weights: number[]): boolean {
     sum += Number(padded[i]) * weights[i];
   }
   return sum % 11 === 0;
+}
+
+export function normalizeSwiftBic(raw: string | null | undefined): string {
+  if (!raw) return '';
+  return raw.replace(/\s+/g, '').toUpperCase();
+}
+
+export function isValidSwiftBic(raw: string | null | undefined): boolean {
+  const clean = normalizeSwiftBic(raw);
+  if (!clean) return false;
+  return /^[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(clean);
+}
+
+export function lookupCzechBankSwift(bankCode: string | null | undefined): string | null {
+  const clean = (bankCode ?? '').replace(/\D/g, '').slice(0, 4);
+  if (clean.length !== 4) return null;
+  return CZECH_BANK_SWIFTS[clean] ?? null;
 }
 
 export function isValidCzechIban(raw: string): boolean {

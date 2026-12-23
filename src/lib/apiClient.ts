@@ -292,6 +292,7 @@ class ApiClient {
     idProvoz: string;
     idPokl: string;
     bankAccount?: string;
+    bankSwift?: string;
     certificateFileName?: string | null;
     certificateBase64?: string | null;
     certificatePassphrase?: string;
@@ -310,6 +311,7 @@ class ApiClient {
       idProvoz?: string;
       idPokl?: string;
       bankAccount?: string;
+      bankSwift?: string;
       active?: boolean;
       certificateFileName?: string | null;
       certificateBase64?: string | null;
@@ -386,6 +388,7 @@ class ApiClient {
       idProvoz: string;
       idPokl: string;
       bankAccount?: string;
+      bankSwift?: string;
       certificateFileName?: string | null;
       certificateBase64?: string | null;
       certificatePassphrase?: string;
@@ -409,6 +412,7 @@ class ApiClient {
       idProvoz?: string;
       idPokl?: string;
       bankAccount?: string;
+      bankSwift?: string;
       active?: boolean;
       certificateFileName?: string | null;
       certificateBase64?: string | null;

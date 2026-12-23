@@ -57,21 +57,7 @@ export function ThermalReceiptView({
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const hasSpayd = Boolean(receipt.spaydPayload);
-  const hasEetQr = Boolean(receipt.qrPayload);
-
-  // Default to SPAYD QR first whenever available (especially for QR payments), else EET verification QR
-  const defaultQrKind: 'spayd' | 'eet' =
-    hasSpayd &&
-    (receipt.paymentMethod === 'qr' ||
-      customer.receiptQrMode === 'spayd' ||
-      customer.receiptQrMode === 'both')
-      ? 'spayd'
-      : hasEetQr
-        ? 'eet'
-        : 'spayd';
-
-  const [activeQrTab, setActiveQrTab] = useState<'spayd' | 'eet'>(defaultQrKind);
+  const showPaymentQr = receipt.paymentMethod === 'qr' && Boolean(receipt.spaydPayload);
   const [zoomedQr, setZoomedQr] = useState<{ title: string; payload: string } | null>(null);
 
   const isPrinterReady =
@@ -145,16 +131,6 @@ export function ThermalReceiptView({
         .join(' ') + (escPosBytes.length > 128 ? ` … (+${escPosBytes.length - 128} B)` : '')
     : '';
 
-  const effectiveQrTab: 'spayd' | 'eet' =
-    activeQrTab === 'spayd' && !hasSpayd ? 'eet' : activeQrTab;
-
-  const primaryQrPayload =
-    effectiveQrTab === 'spayd' && receipt.spaydPayload ? receipt.spaydPayload : receipt.qrPayload;
-  const primaryQrTitle =
-    effectiveQrTab === 'spayd' && receipt.spaydPayload
-      ? 'QR Platba (SPAYD)'
-      : 'Ověřovací QR kód dokladu';
-
   const canStorno = !receipt.isStorno && !receipt.stornoedByReceiptNumber;
 
   return (
@@ -196,50 +172,24 @@ export function ThermalReceiptView({
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
-          {/* QR CODE DISPLAYED FIRST — tappable to enlarge on screen even without paper print */}
-          {primaryQrPayload && (
+          {/* PAYMENT QR CODE DISPLAYED FIRST — ONLY for QR payments (hidden for cash) */}
+          {showPaymentQr && receipt.spaydPayload && (
             <div className="mx-auto mb-4 max-w-[380px] rounded-2xl border border-teal-200 bg-white p-4 text-center shadow-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-900">
                   <QrCode className="h-4 w-4 text-teal-700" />
-                  <span>{primaryQrTitle}</span>
+                  <span>QR Platba (SPAYD)</span>
                 </span>
-                {hasSpayd && hasEetQr && (
-                  <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-semibold">
-                    <button
-                      type="button"
-                      onClick={() => setActiveQrTab('spayd')}
-                      className={`rounded-md px-2 py-1 transition-colors ${
-                        effectiveQrTab === 'spayd'
-                          ? 'bg-teal-700 text-white'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      QR Platba
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveQrTab('eet')}
-                      className={`rounded-md px-2 py-1 transition-colors ${
-                        effectiveQrTab === 'eet'
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Ověření EET
-                    </button>
-                  </div>
-                )}
               </div>
 
               <button
                 type="button"
                 onClick={() =>
-                  setZoomedQr({ title: primaryQrTitle, payload: primaryQrPayload })
+                  setZoomedQr({ title: 'QR Platba (SPAYD)', payload: receipt.spaydPayload! })
                 }
                 className="group mt-3 flex w-full flex-col items-center rounded-xl border border-slate-100 bg-slate-50/70 p-3 transition-colors hover:border-teal-400 hover:bg-white"
               >
-                <QrCanvas value={primaryQrPayload} size={172} label={primaryQrTitle} />
+                <QrCanvas value={receipt.spaydPayload} size={172} label="QR Platba (SPAYD)" />
                 <div className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-teal-800">
                   <Maximize2 className="h-3.5 w-3.5" />
                   <span>Klepněte na QR kód pro zvětšení na celý displej</span>
@@ -249,7 +199,7 @@ export function ThermalReceiptView({
                     {formatCzkFixed(receipt.totalAmount)}
                   </div>
                 )}
-                {effectiveQrTab === 'spayd' && receipt.variableSymbol && (
+                {receipt.variableSymbol && (
                   <div className="mt-0.5 font-mono text-xs font-bold text-teal-800 tabular-nums">
                     VS: {receipt.variableSymbol}
                   </div>

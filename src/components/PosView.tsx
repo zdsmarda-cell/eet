@@ -105,7 +105,13 @@ export function PosView({
     () => registers.find((r) => r.id === customer.activeRegisterId) ?? registers[0] ?? null,
     [registers, customer.activeRegisterId]
   );
-  const effectiveBankAccount = activeRegister?.bankAccount?.trim() || customer.iban;
+  const registerHasValidAccount = Boolean(toCzechIban(activeRegister?.bankAccount));
+  const effectiveBankAccount = registerHasValidAccount
+    ? activeRegister!.bankAccount.trim()
+    : customer.iban;
+  const effectiveBankSwift = registerHasValidAccount
+    ? activeRegister!.bankSwift
+    : customer.bankSwift;
   const effectiveIban = useMemo(() => toCzechIban(effectiveBankAccount), [effectiveBankAccount]);
 
   // Unique 10-digit random Variable Symbol (YYMMDD + 4 random digits) pre-fetched from server
@@ -303,11 +309,12 @@ export function PosView({
     }
     return buildSpaydPayload({
       iban: effectiveIban,
+      swift: effectiveBankSwift,
       amount: entryTotalAmount,
       stallName: customer.stallName,
       variableSymbol: draftVs ?? undefined,
     });
-  }, [entryTotalAmount, effectiveIban, customer.stallName, draftVs]);
+  }, [entryTotalAmount, effectiveIban, effectiveBankSwift, customer.stallName, draftVs]);
 
   const buildEntryCartItem = (): CartItem | null => {
     if (!entryProduct) return null;
@@ -407,11 +414,12 @@ export function PosView({
     if (totalAmount === null || totalAmount <= 0 || !effectiveIban) return null;
     return buildSpaydPayload({
       iban: effectiveIban,
+      swift: effectiveBankSwift,
       amount: totalAmount,
       stallName: customer.stallName,
       variableSymbol: draftVs ?? undefined,
     });
-  }, [totalAmount, effectiveIban, customer.stallName, draftVs]);
+  }, [totalAmount, effectiveIban, effectiveBankSwift, customer.stallName, draftVs]);
 
   const handleCheckoutCart = async () => {
     if (cart.length === 0 || submitting || cashInsufficient) return;

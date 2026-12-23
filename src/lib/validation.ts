@@ -1,4 +1,4 @@
-import { isValidBankAccountOrIban } from './spayd';
+import { isValidBankAccountOrIban, isValidSwiftBic } from './spayd';
 
 export type FieldErrors<T extends string = string> = Partial<Record<T, string>>;
 
@@ -76,6 +76,15 @@ export function validateOptionalBankAccount(value: string): string | null {
 
 export function validateOptionalIban(value: string): string | null {
   return validateOptionalBankAccount(value);
+}
+
+export function validateOptionalSwift(value: string): string | null {
+  const clean = value.trim();
+  if (!clean) return null;
+  if (!isValidSwiftBic(clean)) {
+    return 'Zadejte platný SWIFT / BIC kód banky (8 nebo 11 znaků, např. GIBACZPX).';
+  }
+  return null;
 }
 
 export function validateOptionalPrice(value: string): string | null {

@@ -30,19 +30,24 @@ import type {
 } from '../types';
 import { apiClient } from '../lib/apiClient';
 import { formatCzechAddress, formatDateTimeCs } from '../lib/format';
-import { toCzechIban } from '../lib/spayd';
+import {
+  formatCzechBankAccountParts,
+  parseCzechBankAccountParts,
+  toCzechIban,
+  validateCzechBankAccountParts,
+  type CzechBankAccountParts,
+} from '../lib/spayd';
 import {
   fieldControlClass,
   localizeErrorMessage,
   validateEmail,
   validateIco,
-  validateOptionalBankAccount,
-  validateOptionalIban,
   validateOptionalUrl,
   validatePassword,
   validateRequired,
   type FieldErrors,
 } from '../lib/validation';
+import { CzechBankAccountFields } from './CzechBankAccountFields';
 
 interface AdminUsersSectionProps {
   currentCustomer: CustomerProfile;
@@ -117,7 +122,7 @@ interface EditUserFormState {
   simulateOffline: boolean;
   eetCustomUrl: string;
   activeRegisterId: string | null;
-  iban: string;
+  bankParts: CzechBankAccountParts;
   receiptQrMode: ReceiptQrMode;
   receiptFooter: string;
   paperWidth: PaperWidth;
@@ -129,7 +134,7 @@ interface RegisterEditorState {
   name: string;
   idProvoz: string;
   idPokl: string;
-  bankAccount: string;
+  bankParts: CzechBankAccountParts;
   existingCertName: string | null;
   certFileName: string | null;
   certBase64: string | null;
@@ -138,8 +143,25 @@ interface RegisterEditorState {
 }
 
 type CreateField = 'email' | 'password' | 'stallName' | 'ico';
-type EditField = 'email' | 'newPassword' | 'stallName' | 'ico' | 'iban' | 'eetCustomUrl';
-type RegField = 'name' | 'idProvoz' | 'idPokl' | 'bankAccount' | 'certificate';
+type EditField =
+  | 'email'
+  | 'newPassword'
+  | 'stallName'
+  | 'ico'
+  | 'prefix'
+  | 'accountNumber'
+  | 'bankCode'
+  | 'swift'
+  | 'eetCustomUrl';
+type RegField =
+  | 'name'
+  | 'idProvoz'
+  | 'idPokl'
+  | 'prefix'
+  | 'accountNumber'
+  | 'bankCode'
+  | 'swift'
+  | 'certificate';
 
 export function AdminUsersSection({
   currentCustomer,
@@ -256,7 +278,7 @@ export function AdminUsersSection({
       simulateOffline: u.simulateOffline,
       eetCustomUrl: u.eetCustomUrl,
       activeRegisterId: u.activeRegisterId,
-      iban: u.iban,
+      bankParts: parseCzechBankAccountParts(u.iban, u.bankSwift),
       receiptQrMode: u.receiptQrMode,
       receiptFooter: u.receiptFooter,
       paperWidth: u.paperWidth,
@@ -345,8 +367,7 @@ export function AdminUsersSection({
     if (stallErr) errors.stallName = stallErr;
     const icoErr = validateIco(editForm.ico, false);
     if (icoErr) errors.ico = icoErr;
-    const ibanErr = validateOptionalIban(editForm.iban);
-    if (ibanErr) errors.iban = ibanErr;
+    Object.assign(errors, validateCzechBankAccountParts(editForm.bankParts));
     const urlErr = validateOptionalUrl(editForm.eetCustomUrl);
     if (urlErr) errors.eetCustomUrl = urlErr;
 
@@ -377,7 +398,8 @@ export function AdminUsersSection({
         simulateOffline: editForm.simulateOffline,
         eetCustomUrl: editForm.eetCustomUrl.trim(),
         activeRegisterId: editForm.activeRegisterId,
-        iban: editForm.iban.trim(),
+        iban: formatCzechBankAccountParts(editForm.bankParts),
+        bankSwift: editForm.bankParts.swift.trim().toUpperCase(),
         receiptQrMode: editForm.receiptQrMode,
         receiptFooter: editForm.receiptFooter.trim(),
         paperWidth: editForm.paperWidth,
@@ -391,10 +413,13 @@ export function AdminUsersSection({
       onToast(`Údaje uživatele ${updated.email} byly uloženy.`);
     } catch (err) {
       const msg = localizeErrorMessage(err, 'Nepodařilo se uložit změny uživatele.');
-      if (msg.toLowerCase().includes('e-mail')) {
+      const lower = msg.toLowerCase();
+      if (lower.includes('e-mail')) {
         setEditErrors({ email: msg });
-      } else if (msg.toLowerCase().includes('účt') || msg.toLowerCase().includes('iban')) {
-        setEditErrors({ iban: msg });
+      } else if (lower.includes('swift') || lower.includes('bic')) {
+        setEditErrors({ swift: msg });
+      } else if (lower.includes('účt') || lower.includes('iban')) {
+        setEditErrors({ accountNumber: msg });
       } else {
         setEditFormError(msg);
       }
@@ -457,13 +482,15 @@ export function AdminUsersSection({
     if (provErr) errors.idProvoz = provErr;
     const poklErr = validateRequired(regEditor.idPokl, 'Zadejte ID pokladny (např. POKL-01).');
     if (poklErr) errors.idPokl = poklErr;
-    const bankErr = validateOptionalBankAccount(regEditor.bankAccount);
-    if (bankErr) errors.bankAccount = bankErr;
+    Object.assign(errors, validateCzechBankAccountParts(regEditor.bankParts));
 
     if (Object.keys(errors).length > 0) {
       setRegErrors(errors);
       return;
     }
+
+    const formattedAccount = formatCzechBankAccountParts(regEditor.bankParts);
+    const formattedSwift = regEditor.bankParts.swift.trim().toUpperCase();
 
     setRegErrors({});
     setSavingReg(true);
@@ -473,7 +500,8 @@ export function AdminUsersSection({
           name: regEditor.name.trim(),
           idProvoz: regEditor.idProvoz.trim(),
           idPokl: regEditor.idPokl.trim(),
-          bankAccount: regEditor.bankAccount.trim(),
+          bankAccount: formattedAccount,
+          bankSwift: formattedSwift,
           certificateFileName: regEditor.certFileName,
           certificateBase64: regEditor.certBase64,
           certificatePassphrase: regEditor.certPassphrase,
@@ -484,7 +512,8 @@ export function AdminUsersSection({
           name: regEditor.name.trim(),
           idProvoz: regEditor.idProvoz.trim(),
           idPokl: regEditor.idPokl.trim(),
-          bankAccount: regEditor.bankAccount.trim(),
+          bankAccount: formattedAccount,
+          bankSwift: formattedSwift,
           certificateFileName: regEditor.certFileName ?? undefined,
           certificateBase64: regEditor.certBase64 ?? undefined,
           certificatePassphrase: regEditor.certPassphrase,
@@ -500,8 +529,11 @@ export function AdminUsersSection({
       }
     } catch (err) {
       const msg = localizeErrorMessage(err, 'Nepodařilo se uložit pokladnu uživatele.');
-      if (msg.toLowerCase().includes('účt') || msg.toLowerCase().includes('iban')) {
-        setRegErrors({ bankAccount: msg });
+      const lower = msg.toLowerCase();
+      if (lower.includes('swift') || lower.includes('bic')) {
+        setRegErrors({ swift: msg });
+      } else if (lower.includes('účt') || lower.includes('iban')) {
+        setRegErrors({ accountNumber: msg });
       } else {
         onToast(msg);
       }
@@ -1514,36 +1546,23 @@ export function AdminUsersSection({
                     </label>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor="eu-iban" className="block text-xs font-semibold text-slate-700">
-                        Výchozí číslo účtu / IBAN (záloha pro QR platby)
-                      </label>
-                      <input
-                        id="eu-iban"
-                        type="text"
-                        aria-invalid={Boolean(editErrors.iban)}
-                        value={editForm.iban}
-                        onChange={(e) => {
-                          setEditForm({ ...editForm, iban: e.target.value });
-                          clearEditErr('iban');
-                        }}
-                        placeholder="19-2000145399/0800 nebo CZ6508000000192000145399"
-                        className={fieldControlClass(
-                          Boolean(editErrors.iban),
-                          'mt-1 min-h-[44px] w-full rounded-xl border px-3 font-mono text-xs focus:outline-none'
-                        )}
-                      />
-                      {editErrors.iban ? (
-                        <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
-                          {editErrors.iban}
-                        </p>
-                      ) : editForm.iban.trim() && toCzechIban(editForm.iban) ? (
-                        <p className="mt-1 font-mono text-[11px] text-teal-700">
-                          IBAN: {toCzechIban(editForm.iban)}
-                        </p>
-                      ) : null}
-                    </div>
+                  <div className="space-y-3">
+                    <CzechBankAccountFields
+                      value={editForm.bankParts}
+                      onChange={(next, changedKey) => {
+                        setEditForm({ ...editForm, bankParts: next });
+                        clearEditErr(changedKey);
+                        if (changedKey === 'bankCode') clearEditErr('swift');
+                      }}
+                      errors={{
+                        prefix: editErrors.prefix,
+                        accountNumber: editErrors.accountNumber,
+                        bankCode: editErrors.bankCode,
+                        swift: editErrors.swift,
+                      }}
+                      label="Výchozí bankovní účet (záloha pro QR platby)"
+                      helperText="Použije se jen tehdy, pokud pokladna nemá nastaven vlastní účet."
+                    />
                     <div>
                       <label htmlFor="eu-url" className="block text-xs font-semibold text-slate-700">
                         Vlastní EET URL (volitelné)
@@ -1612,7 +1631,7 @@ export function AdminUsersSection({
                         name: '',
                         idProvoz: '11',
                         idPokl: `POKL-0${userRegisters.length + 1}`,
-                        bankAccount: '',
+                        bankParts: { prefix: '', accountNumber: '', bankCode: '', swift: '' },
                         existingCertName: null,
                         certFileName: null,
                         certBase64: null,
@@ -1737,48 +1756,22 @@ export function AdminUsersSection({
                       </div>
                     </div>
 
-                    <div>
-                      <label
-                        htmlFor="adm-reg-bank"
-                        className="block text-[11px] font-semibold text-slate-700"
-                      >
-                        Číslo účtu pro QR platbu (český formát nebo IBAN)
-                      </label>
-                      <input
-                        id="adm-reg-bank"
-                        type="text"
-                        aria-invalid={Boolean(regErrors.bankAccount)}
-                        value={regEditor.bankAccount}
-                        onChange={(e) => {
-                          setRegEditor({ ...regEditor, bankAccount: e.target.value });
-                          clearRegErr('bankAccount');
-                        }}
-                        placeholder="19-2000145399/0800 nebo CZ6508000000192000145399"
-                        className={fieldControlClass(
-                          Boolean(regErrors.bankAccount),
-                          'mt-1 min-h-[42px] w-full rounded-xl border bg-white px-3 font-mono text-xs focus:outline-none'
-                        )}
-                      />
-                      {regErrors.bankAccount ? (
-                        <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
-                          {regErrors.bankAccount}
-                        </p>
-                      ) : regEditor.bankAccount.trim() ? (
-                        (() => {
-                          const derived = toCzechIban(regEditor.bankAccount);
-                          return derived ? (
-                            <p className="mt-1 font-mono text-[11px] font-medium text-teal-700">
-                              Platný účet pro QR · IBAN: {derived}
-                            </p>
-                          ) : (
-                            <p className="mt-1 text-xs font-medium text-rose-700">
-                              Zadejte platné české číslo účtu (např. 19-2000145399/0800) nebo český
-                              IBAN.
-                            </p>
-                          );
-                        })()
-                      ) : null}
-                    </div>
+                    <CzechBankAccountFields
+                      value={regEditor.bankParts}
+                      onChange={(next, changedKey) => {
+                        setRegEditor({ ...regEditor, bankParts: next });
+                        clearRegErr(changedKey);
+                        if (changedKey === 'bankCode') clearRegErr('swift');
+                      }}
+                      errors={{
+                        prefix: regErrors.prefix,
+                        accountNumber: regErrors.accountNumber,
+                        bankCode: regErrors.bankCode,
+                        swift: regErrors.swift,
+                      }}
+                      label="Bankovní účet pokladny pro QR platby (SPAYD)"
+                      compact
+                    />
 
                     {/* EET Certificate Upload */}
                     <div
@@ -1905,14 +1898,14 @@ export function AdminUsersSection({
                                 <div className="text-slate-500">Účet pro QR platbu</div>
                                 <div className="font-mono font-semibold text-slate-900">
                                   {reg.bankAccount}
+                                  {reg.bankSwift ? ` · SWIFT: ${reg.bankSwift}` : ''}
                                 </div>
-                                {toCzechIban(reg.bankAccount) &&
-                                  toCzechIban(reg.bankAccount) !==
-                                    reg.bankAccount.replace(/\s+/g, '').toUpperCase() && (
-                                    <div className="font-mono text-[10px] text-teal-800">
-                                      IBAN: {toCzechIban(reg.bankAccount)}
-                                    </div>
-                                  )}
+                                {toCzechIban(reg.bankAccount) && (
+                                  <div className="font-mono text-[10px] text-teal-800">
+                                    IBAN: {toCzechIban(reg.bankAccount)}
+                                    {reg.bankSwift ? `+${reg.bankSwift}` : ''}
+                                  </div>
+                                )}
                               </div>
                             ) : (
                               <div className="text-amber-800">Účet pro QR platbu nenastaven</div>
@@ -1950,7 +1943,7 @@ export function AdminUsersSection({
                                 name: reg.name,
                                 idProvoz: reg.idProvoz,
                                 idPokl: reg.idPokl,
-                                bankAccount: reg.bankAccount || '',
+                                bankParts: parseCzechBankAccountParts(reg.bankAccount, reg.bankSwift),
                                 existingCertName: reg.certificateFileName,
                                 certFileName: null,
                                 certBase64: null,

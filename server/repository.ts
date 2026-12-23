@@ -19,6 +19,7 @@ import { hashPassword, sha256Hex } from './auth.ts';
 import {
   formatCzechYymmdd,
   normalizeBankAccountInput,
+  normalizeSwiftBic,
   pickRandomUnusedVs,
 } from './bankAccount.ts';
 import {
@@ -40,6 +41,7 @@ interface StoredRegister {
   idProvoz: string;
   idPokl: string;
   bankAccount: string;
+  bankSwift: string;
   certificateFileName: string | null;
   certificateFingerprint: string | null;
   certificateEncryptedBlob: string | null;
@@ -100,6 +102,7 @@ function stripSensitiveCustomer(c: StoredCustomer): CustomerProfile {
   const { passwordHash: _ph, receiptSeqYear: _ry, receiptSeqNum: _rn, ...profile } = c;
   return {
     ...profile,
+    bankSwift: typeof profile.bankSwift === 'string' ? profile.bankSwift : '',
     wifiPrinterMode:
       profile.wifiPrinterMode === 'tcp' || profile.wifiPrinterMode === 'virtual'
         ? profile.wifiPrinterMode
@@ -122,6 +125,7 @@ function toPublicRegister(r: StoredRegister): RegisterItem {
     idProvoz: r.idProvoz,
     idPokl: r.idPokl,
     bankAccount: r.bankAccount ?? '',
+    bankSwift: r.bankSwift ?? '',
     hasCertificate: Boolean(r.certificateEncryptedBlob),
     certificateFileName: r.certificateFileName,
     certificateFingerprint: r.certificateFingerprint,
@@ -157,7 +161,8 @@ function createSeedState(): DatabaseState {
     simulateOffline: false,
     activeRegisterId: defaultRegId,
     iban: '',
-    receiptQrMode: 'eet',
+    bankSwift: '',
+    receiptQrMode: 'spayd',
     receiptFooter: 'Děkujeme za nákup!',
     paperWidth: 58,
     diacriticsMode: 'ascii',
@@ -178,6 +183,7 @@ function createSeedState(): DatabaseState {
     idProvoz: '11',
     idPokl: 'POKL-01',
     bankAccount: '',
+    bankSwift: '',
     certificateFileName: null,
     certificateFingerprint: null,
     certificateEncryptedBlob: null,
@@ -324,7 +330,8 @@ class ServerRepository {
       simulateOffline: false,
       activeRegisterId: defaultRegId,
       iban: '',
-      receiptQrMode: 'eet',
+      bankSwift: '',
+      receiptQrMode: 'spayd',
       receiptFooter: 'Děkujeme za nákup!',
       paperWidth: 58,
       diacriticsMode: 'ascii',
@@ -348,6 +355,7 @@ class ServerRepository {
       idProvoz: '11',
       idPokl: 'POKL-01',
       bankAccount: '',
+      bankSwift: '',
       certificateFileName: null,
       certificateFingerprint: null,
       certificateEncryptedBlob: null,
@@ -456,6 +464,7 @@ class ServerRepository {
       idProvoz: '11',
       idPokl: 'POKL-01',
       bankAccount: '',
+      bankSwift: '',
       hasCertificate: false,
       certificateFileName: null,
       certificateFingerprint: null,
@@ -482,6 +491,7 @@ class ServerRepository {
     idProvoz: string;
     idPokl: string;
     bankAccount?: string;
+    bankSwift?: string;
     certificateFileName?: string | null;
     certificateBase64?: string | null;
     certificatePassphrase?: string;
@@ -495,6 +505,7 @@ class ServerRepository {
       idProvoz: params.idProvoz.trim() || '11',
       idPokl: params.idPokl.trim() || 'POKL-01',
       bankAccount: normalizeBankAccountInput(params.bankAccount ?? ''),
+      bankSwift: normalizeSwiftBic(params.bankSwift),
       certificateFileName: hasCert ? params.certificateFileName!.trim().slice(0, 180) : null,
       certificateFingerprint: hasCert ? sha256Hex(params.certificateBase64!) : null,
       certificateEncryptedBlob: hasCert
@@ -524,6 +535,7 @@ class ServerRepository {
       idProvoz?: string;
       idPokl?: string;
       bankAccount?: string;
+      bankSwift?: string;
       active?: boolean;
       certificateFileName?: string | null;
       certificateBase64?: string | null;
@@ -540,6 +552,7 @@ class ServerRepository {
     if (patch.idProvoz !== undefined) reg.idProvoz = patch.idProvoz.trim() || '11';
     if (patch.idPokl !== undefined) reg.idPokl = patch.idPokl.trim() || 'POKL-01';
     if (patch.bankAccount !== undefined) reg.bankAccount = normalizeBankAccountInput(patch.bankAccount);
+    if (patch.bankSwift !== undefined) reg.bankSwift = normalizeSwiftBic(patch.bankSwift);
     if (patch.active !== undefined) reg.active = patch.active;
 
     if (patch.removeCertificate) {
