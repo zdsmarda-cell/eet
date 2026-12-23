@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import mysql, { type Pool, type RowDataPacket } from 'mysql2/promise';
 import type {
+  AdminUserItem,
   CartItem,
   CategorySummary,
   CustomerProfile,
@@ -14,6 +15,7 @@ import type {
   ReceiptDetail,
   ReceiptListItem,
   RegisterItem,
+  UserRole,
   VatRate,
 } from '../src/types.ts';
 import { CERT_ENCRYPTION_KEY, hashPassword, sha256Hex } from './auth.ts';
@@ -63,6 +65,7 @@ function mapCustomerRow(row: RowDataPacket): CustomerProfile {
   return {
     id: String(row.id),
     email: String(row.email),
+    role: row.role === 'admin' ? 'admin' : 'user',
     stallName: String(row.stall_name || ''),
     ownerName: String(row.owner_name || ''),
     street: String(row.street || ''),
@@ -114,6 +117,7 @@ const SCHEMA_STATEMENTS = [
     id VARCHAR(64) PRIMARY KEY,
     email VARCHAR(190) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
+    role ENUM('admin', 'user') NOT NULL DEFAULT 'user',
     stall_name VARCHAR(160) NOT NULL,
     owner_name VARCHAR(160) NOT NULL DEFAULT '',
     street VARCHAR(160) NOT NULL DEFAULT '',
@@ -282,6 +286,43 @@ export class MariaDbRepository implements DataStore {
       for (const ddl of SCHEMA_STATEMENTS) {
         await conn.execute(ddl);
       }
+      // Idempotent upgrade for existing production MariaDB tables created before roles were added
+      await conn.execute(
+        "ALTER TABLE customers ADD COLUMN IF NOT EXISTS role ENUM('admin', 'user') NOT NULL DEFAULT 'user' AFTER password_hash"
+      );
+      // Ensure default admin account exists when no admin is present yet
+      const [admRows] = await conn.execute<RowDataPacket[]>(
+        "SELECT COUNT(*) AS cnt FROM customers WHERE role = 'admin'"
+      );
+      if (Number(admRows[0]?.cnt ?? 0) === 0) {
+        const [existingAdmin] = await conn.execute<RowDataPacket[]>(
+          "SELECT id FROM customers WHERE LOWER(email) = 'smarda@impossible.cz' LIMIT 1"
+        );
+        if (existingAdmin.length > 0) {
+          await conn.execute("UPDATE customers SET role = 'admin' WHERE id = ?", [
+            String(existingAdmin[0].id),
+          ]);
+        } else {
+          const nowSql = toMysqlDateTime(new Date().toISOString())!;
+          const adminId = 'cust-admin-1';
+          const regId = 'reg-admin-1';
+          await conn.execute(
+            `INSERT INTO customers (
+              id, email, password_hash, role, stall_name, owner_name,
+              street, house_number, postal_code, city, ico, dic,
+              is_vat_payer, eet_enabled, eet_environment, eet_mode,
+              active_register_id, receipt_qr_mode, receipt_footer,
+              paper_width, diacritics_mode, auto_print, receipt_seq_year, receipt_seq_num, created_at
+            ) VALUES (?, 'smarda@impossible.cz', ?, 'admin', 'Administrátor', '', '', '', '', '', '', '', 1, 1, 'playground', 'regular', ?, 'eet', 'Děkujeme za nákup!', 58, 'ascii', 1, ?, 0, ?)`,
+            [adminId, hashPassword('pokus'), regId, new Date().getFullYear(), nowSql]
+          );
+          await conn.execute(
+            `INSERT INTO registers (id, customer_id, name, id_provoz, id_pokl, active, created_at)
+             VALUES (?, ?, 'Hlavní pokladna', '11', 'POKL-01', 1, ?)`,
+            [regId, adminId, nowSql]
+          );
+        }
+      }
     } finally {
       conn.release();
     }
@@ -308,9 +349,37 @@ export class MariaDbRepository implements DataStore {
     return rows.length > 0 ? mapCustomerRow(rows[0]) : null;
   }
 
+  async countCustomers(): Promise<number> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT COUNT(*) AS cnt FROM customers'
+    );
+    return Number(rows[0]?.cnt ?? 0);
+  }
+
+  async countAdmins(): Promise<number> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      "SELECT COUNT(*) AS cnt FROM customers WHERE role = 'admin'"
+    );
+    return Number(rows[0]?.cnt ?? 0);
+  }
+
+  async listCustomers(): Promise<AdminUserItem[]> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT c.*,
+              (SELECT COUNT(*) FROM registers r WHERE r.customer_id = c.id) AS registers_count
+       FROM customers c
+       ORDER BY c.created_at ASC`
+    );
+    return rows.map((r) => ({
+      ...mapCustomerRow(r),
+      registersCount: Number(r.registers_count ?? 0),
+    }));
+  }
+
   async createCustomer(params: {
     email: string;
     password: string;
+    role?: UserRole;
     stallName: string;
     ownerName: string;
     street: string;
@@ -320,6 +389,7 @@ export class MariaDbRepository implements DataStore {
     ico: string;
     dic: string;
     isVatPayer: boolean;
+    eetEnvironment?: EetEnvironment;
   }): Promise<CustomerProfile> {
     const nowIso = new Date().toISOString();
     const nowSql = toMysqlDateTime(nowIso)!;
@@ -329,22 +399,25 @@ export class MariaDbRepository implements DataStore {
     const cat2Id = `cat-${crypto.randomUUID().slice(0, 8)}`;
     const defaultFoodVat: VatRate = params.isVatPayer ? 12 : 0;
     const defaultDrinkVat: VatRate = params.isVatPayer ? 21 : 0;
+    const role: UserRole = params.role === 'admin' ? 'admin' : 'user';
+    const eetEnv: EetEnvironment = params.eetEnvironment === 'production' ? 'production' : 'playground';
 
     const conn = await this.pool.getConnection();
     try {
       await conn.beginTransaction();
       await conn.execute(
         `INSERT INTO customers (
-          id, email, password_hash, stall_name, owner_name,
+          id, email, password_hash, role, stall_name, owner_name,
           street, house_number, postal_code, city, ico, dic,
           is_vat_payer, eet_enabled, eet_environment, eet_mode,
           active_register_id, receipt_qr_mode, receipt_footer,
           paper_width, diacritics_mode, auto_print, receipt_seq_year, receipt_seq_num, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'playground', 'regular', ?, 'eet', 'Děkujeme za nákup!', 58, 'ascii', 1, ?, 0, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'regular', ?, 'eet', 'Děkujeme za nákup!', 58, 'ascii', 1, ?, 0, ?)`,
         [
           id,
           params.email.trim().toLowerCase(),
           hashPassword(params.password),
+          role,
           params.stallName.trim(),
           params.ownerName.trim() || params.stallName.trim(),
           params.street.trim(),
@@ -354,6 +427,7 @@ export class MariaDbRepository implements DataStore {
           params.ico.trim(),
           params.dic.trim(),
           params.isVatPayer ? 1 : 0,
+          eetEnv,
           defaultRegId,
           new Date().getFullYear(),
           nowSql,
@@ -405,9 +479,25 @@ export class MariaDbRepository implements DataStore {
 
   async updateCustomerProfile(
     customerId: string,
-    patch: Partial<Omit<CustomerProfile, 'id' | 'email' | 'createdAt'>>
+    patch: Partial<Omit<CustomerProfile, 'id' | 'email' | 'role' | 'createdAt'>>
+  ): Promise<CustomerProfile | null> {
+    return this.updateCustomerInternal(customerId, patch);
+  }
+
+  async updateCustomerByAdmin(
+    customerId: string,
+    patch: Partial<Omit<CustomerProfile, 'id' | 'createdAt'>> & { password?: string }
+  ): Promise<CustomerProfile | null> {
+    return this.updateCustomerInternal(customerId, patch);
+  }
+
+  private async updateCustomerInternal(
+    customerId: string,
+    patch: Partial<Omit<CustomerProfile, 'id' | 'createdAt'>> & { password?: string }
   ): Promise<CustomerProfile | null> {
     const columnMap: Array<[keyof typeof patch, string, (v: unknown) => SqlParam]> = [
+      ['email', 'email', (v) => String(v).trim().toLowerCase()],
+      ['role', 'role', (v) => (v === 'admin' ? 'admin' : 'user')],
       ['stallName', 'stall_name', (v) => String(v)],
       ['ownerName', 'owner_name', (v) => String(v)],
       ['street', 'street', (v) => String(v)],
@@ -439,6 +529,10 @@ export class MariaDbRepository implements DataStore {
         values.push(convert(patch[key]));
       }
     }
+    if (patch.password && patch.password.length >= 5) {
+      sets.push('password_hash = ?');
+      values.push(hashPassword(patch.password));
+    }
 
     if (sets.length > 0) {
       values.push(customerId);
@@ -446,6 +540,11 @@ export class MariaDbRepository implements DataStore {
     }
 
     return this.getCustomerProfile(customerId);
+  }
+
+  async deleteCustomer(customerId: string): Promise<boolean> {
+    const [res] = await this.pool.execute('DELETE FROM customers WHERE id = ?', [customerId]);
+    return ((res as { affectedRows?: number }).affectedRows ?? 0) > 0;
   }
 
   // ---- Registers ----

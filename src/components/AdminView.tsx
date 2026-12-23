@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import type {
@@ -41,6 +42,7 @@ import {
   paymentMethodLabel,
 } from '../lib/format';
 import { buildDailyReportEscPos } from '../lib/bluetoothPrinter';
+import { AdminUsersSection } from './AdminUsersSection';
 
 interface AdminViewProps {
   customer: CustomerProfile;
@@ -51,14 +53,15 @@ interface AdminViewProps {
   onPrintDailySummary: (bytes: Uint8Array) => Promise<void>;
   onOpenPrinterModal: () => void;
   onSaveCustomer: (
-    partial: Partial<Omit<CustomerProfile, 'id' | 'email' | 'createdAt'>>
+    partial: Partial<Omit<CustomerProfile, 'id' | 'email' | 'role' | 'createdAt'>>
   ) => Promise<void>;
+  onSelfUpdated: (updated: CustomerProfile) => void;
   onRegistersChanged: () => Promise<void>;
   onDataChanged: () => void;
   onToast: (msg: string) => void;
 }
 
-type AdminSection = 'sales' | 'registers' | 'company';
+type AdminSection = 'sales' | 'registers' | 'company' | 'users';
 
 interface DayReceiptsState {
   items: ReceiptListItem[];
@@ -90,6 +93,7 @@ export function AdminView({
   onPrintDailySummary,
   onOpenPrinterModal,
   onSaveCustomer,
+  onSelfUpdated,
   onRegistersChanged,
   onDataChanged,
   onToast,
@@ -408,6 +412,8 @@ export function AdminView({
               Administrace — {customer.stallName}
             </h1>
             <p className="mt-0.5 text-xs text-slate-500">
+              {customer.role === 'admin' ? 'Administrátor' : 'Uživatel'}
+              {' · '}
               IČ: {customer.ico || '—'}
               {customer.dic ? ` · DIČ: ${customer.dic}` : ''}
               {' · '}
@@ -460,6 +466,9 @@ export function AdminView({
                 Icon: MonitorSmartphone,
               },
               { id: 'company', label: 'Údaje společnosti & EET', Icon: Building2 },
+              ...(customer.role === 'admin'
+                ? [{ id: 'users' as const, label: 'Uživatelé', Icon: Users }]
+                : []),
             ] as const
           ).map(({ id, label, Icon }) => {
             const active = section === id;
@@ -1264,6 +1273,16 @@ export function AdminView({
             />
           </div>
         </form>
+      )}
+
+      {/* ==================== SECTION 4: ADMIN-ONLY USER MANAGEMENT ==================== */}
+      {section === 'users' && customer.role === 'admin' && (
+        <AdminUsersSection
+          currentCustomer={customer}
+          onSelfUpdated={onSelfUpdated}
+          onSelfRegistersChanged={onRegistersChanged}
+          onToast={onToast}
+        />
       )}
 
       {/* ==================== REGISTER & CERTIFICATE MODAL ==================== */}

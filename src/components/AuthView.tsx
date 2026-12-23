@@ -9,8 +9,8 @@ interface AuthViewProps {
 
 export function AuthView({ onAuthenticated }: AuthViewProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [email, setEmail] = useState('novak@trhkasa.cz');
-  const [password, setPassword] = useState('trhkasa2026');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
 
   // Registration fields: company name, IČ, optional DIČ, structured address (ulice, pč, PSČ, město)
   const [stallName, setStallName] = useState('');
@@ -55,13 +55,6 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
     } finally {
       setLoading(false);
     }
-  };
-
-  const quickFill = (demoEmail: string) => {
-    setMode('login');
-    setEmail(demoEmail);
-    setPassword('trhkasa2026');
-    setError(null);
   };
 
   return (
@@ -145,11 +138,11 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                 id="auth-password"
                 type="password"
                 required
-                minLength={6}
+                minLength={5}
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimálně 6 znaků"
+                placeholder="Zadejte heslo"
                 className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
               />
             </div>
@@ -328,44 +321,6 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
             </div>
           </form>
         </div>
-
-        {mode === 'login' && (
-          <div className="rounded-2xl border border-slate-200 bg-white p-4">
-            <div className="text-xs font-semibold text-slate-700">
-              Ukázkové profily zákazníků (heslo: trhkasa2026)
-            </div>
-            <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => quickFill('novak@trhkasa.cz')}
-                className={`rounded-xl border p-3 text-left transition-colors ${
-                  email === 'novak@trhkasa.cz'
-                    ? 'border-teal-700 bg-teal-50/40'
-                    : 'border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                <div className="text-sm font-semibold text-slate-900">Stánek U Tržnice</div>
-                <div className="mt-0.5 text-xs text-slate-500">
-                  Plátce DPH · 2 pokladny
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => quickFill('kralova@trhkasa.cz')}
-                className={`rounded-xl border p-3 text-left transition-colors ${
-                  email === 'kralova@trhkasa.cz'
-                    ? 'border-teal-700 bg-teal-50/40'
-                    : 'border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                <div className="text-sm font-semibold text-slate-900">Pečivo Králová</div>
-                <div className="mt-0.5 text-xs text-slate-500">
-                  Neplátce DPH · Brno
-                </div>
-              </button>
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

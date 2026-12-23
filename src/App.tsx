@@ -114,7 +114,7 @@ export default function App() {
   }, [showToast]);
 
   const handleSaveSettings = useCallback(
-    async (partial: Partial<Omit<CustomerProfile, 'id' | 'email' | 'createdAt'>>) => {
+    async (partial: Partial<Omit<CustomerProfile, 'id' | 'email' | 'role' | 'createdAt'>>) => {
       try {
         const updated = await apiClient.updateSettings(partial);
         setCustomer(updated);
@@ -361,6 +361,7 @@ export default function App() {
             onPrintDailySummary={handlePrintDailySummary}
             onOpenPrinterModal={() => setPrinterModalOpen(true)}
             onSaveCustomer={handleSaveSettings}
+            onSelfUpdated={setCustomer}
             onRegistersChanged={loadRegisters}
             onDataChanged={() => setDataRevision((r) => r + 1)}
             onToast={showToast}

@@ -31,9 +31,12 @@ export interface RegisterItem {
   createdAt: string;
 }
 
+export type UserRole = 'admin' | 'user';
+
 export interface CustomerProfile {
   id: string;
   email: string;
+  role: UserRole;
   stallName: string; // Název společnosti / provozovny
   ownerName: string;
   street: string; // Ulice
@@ -56,6 +59,10 @@ export interface CustomerProfile {
   diacriticsMode: DiacriticsMode;
   autoPrintOnSale: boolean;
   createdAt: string;
+}
+
+export interface AdminUserItem extends CustomerProfile {
+  registersCount: number;
 }
 
 export interface CategorySummary {

@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS customers (
   id                 VARCHAR(64)  PRIMARY KEY,
   email              VARCHAR(190) NOT NULL UNIQUE,
   password_hash      VARCHAR(255) NOT NULL,
+  role               ENUM('admin', 'user') NOT NULL DEFAULT 'user',
   stall_name         VARCHAR(160) NOT NULL COMMENT 'Název společnosti / provozovny',
   owner_name         VARCHAR(160) NOT NULL DEFAULT '',
   street             VARCHAR(160) NOT NULL DEFAULT '' COMMENT 'Ulice',

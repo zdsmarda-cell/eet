@@ -1,18 +1,40 @@
 import type {
+  AdminUserItem,
   AuthSession,
   CartItem,
   CategorySummary,
   CustomerProfile,
   DaySummary,
+  EetEnvironment,
   PaymentMethod,
   ProductItem,
   ReceiptDetail,
   ReceiptListItem,
   RegisterItem,
+  UserRole,
   VatRate,
 } from '../types';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+function resolveApiBaseUrl(): string {
+  const env = import.meta.env as Record<string, string | boolean | undefined>;
+  const explicit = String(env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (explicit) return explicit;
+
+  // In local dev / AI Studio preview (Vite middleware on port 3000), use same-origin /api
+  if (import.meta.env.DEV) return '';
+
+  const metaPort =
+    typeof document !== 'undefined'
+      ? document.querySelector('meta[name="trhkasa-app-port"]')?.getAttribute('content')?.trim() || ''
+      : '';
+  const appPort = String(env.APP_PORT || metaPort || '').trim();
+  if (appPort && /^\d+$/.test(appPort) && typeof window !== 'undefined' && window.location.hostname) {
+    return `${window.location.protocol}//${window.location.hostname}:${appPort}`;
+  }
+  return '';
+}
+
+const API_BASE_URL = resolveApiBaseUrl();
 
 function apiUrl(path: string): string {
   return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
@@ -175,7 +197,7 @@ class ApiClient {
   }
 
   async updateSettings(
-    partial: Partial<Omit<CustomerProfile, 'id' | 'email' | 'createdAt'>>
+    partial: Partial<Omit<CustomerProfile, 'id' | 'email' | 'role' | 'createdAt'>>
   ): Promise<CustomerProfile> {
     const res = await this.request<{ customer: CustomerProfile }>('/api/customer/settings', {
       method: 'PATCH',
@@ -228,6 +250,106 @@ class ApiClient {
 
   async deleteRegister(id: string): Promise<void> {
     await this.request(`/api/registers/${id}`, { method: 'DELETE' });
+  }
+
+  // ---- Admin-Only User Management ----
+
+  async adminListUsers(): Promise<AdminUserItem[]> {
+    const res = await this.request<{ users: AdminUserItem[] }>('/api/admin/users');
+    return res.users;
+  }
+
+  async adminCreateUser(params: {
+    email: string;
+    password: string;
+    role: UserRole;
+    stallName: string;
+    ownerName: string;
+    street: string;
+    houseNumber: string;
+    postalCode: string;
+    city: string;
+    ico: string;
+    dic: string;
+    isVatPayer: boolean;
+    eetEnvironment: EetEnvironment;
+  }): Promise<AdminUserItem> {
+    const res = await this.request<{ user: AdminUserItem }>('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    return res.user;
+  }
+
+  async adminUpdateUser(
+    id: string,
+    patch: Partial<Omit<CustomerProfile, 'id' | 'createdAt'>> & { password?: string }
+  ): Promise<AdminUserItem> {
+    const res = await this.request<{ user: AdminUserItem }>(`/api/admin/users/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return res.user;
+  }
+
+  async adminDeleteUser(id: string): Promise<void> {
+    await this.request(`/api/admin/users/${id}`, { method: 'DELETE' });
+  }
+
+  async adminListUserRegisters(userId: string): Promise<RegisterItem[]> {
+    const res = await this.request<{ registers: RegisterItem[] }>(
+      `/api/admin/users/${userId}/registers`
+    );
+    return res.registers;
+  }
+
+  async adminCreateUserRegister(
+    userId: string,
+    params: {
+      name: string;
+      idProvoz: string;
+      idPokl: string;
+      certificateFileName?: string | null;
+      certificateBase64?: string | null;
+      certificatePassphrase?: string;
+    }
+  ): Promise<RegisterItem> {
+    const res = await this.request<{ register: RegisterItem }>(
+      `/api/admin/users/${userId}/registers`,
+      {
+        method: 'POST',
+        body: JSON.stringify(params),
+      }
+    );
+    return res.register;
+  }
+
+  async adminUpdateUserRegister(
+    userId: string,
+    registerId: string,
+    patch: {
+      name?: string;
+      idProvoz?: string;
+      idPokl?: string;
+      active?: boolean;
+      certificateFileName?: string | null;
+      certificateBase64?: string | null;
+      certificatePassphrase?: string;
+      removeCertificate?: boolean;
+    }
+  ): Promise<RegisterItem> {
+    const res = await this.request<{ register: RegisterItem }>(
+      `/api/admin/users/${userId}/registers/${registerId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }
+    );
+    return res.register;
+  }
+
+  async adminDeleteUserRegister(userId: string, registerId: string): Promise<void> {
+    await this.request(`/api/admin/users/${userId}/registers/${registerId}`, { method: 'DELETE' });
   }
 
   // ---- Lazy-Loaded Categories & Products ----

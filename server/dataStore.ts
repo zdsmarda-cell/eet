@@ -1,11 +1,14 @@
 import type {
+  AdminUserItem,
   CategorySummary,
   CustomerProfile,
   DaySummary,
+  EetEnvironment,
   ProductItem,
   ReceiptDetail,
   ReceiptListItem,
   RegisterItem,
+  UserRole,
   VatRate,
 } from '../src/types.ts';
 import { isMariaDbConfigured, type RuntimeConfig } from './config.ts';
@@ -22,9 +25,13 @@ export interface DataStore {
   readonly backendName: 'mariadb' | 'local-json';
   findCustomerByEmail(email: string): Promise<StoredCustomerAuth | null>;
   getCustomerProfile(id: string): Promise<CustomerProfile | null>;
+  countCustomers(): Promise<number>;
+  countAdmins(): Promise<number>;
+  listCustomers(): Promise<AdminUserItem[]>;
   createCustomer(params: {
     email: string;
     password: string;
+    role?: UserRole;
     stallName: string;
     ownerName: string;
     street: string;
@@ -34,11 +41,17 @@ export interface DataStore {
     ico: string;
     dic: string;
     isVatPayer: boolean;
+    eetEnvironment?: EetEnvironment;
   }): Promise<CustomerProfile>;
   updateCustomerProfile(
     customerId: string,
-    patch: Partial<Omit<CustomerProfile, 'id' | 'email' | 'createdAt'>>
+    patch: Partial<Omit<CustomerProfile, 'id' | 'email' | 'role' | 'createdAt'>>
   ): Promise<CustomerProfile | null>;
+  updateCustomerByAdmin(
+    customerId: string,
+    patch: Partial<Omit<CustomerProfile, 'id' | 'createdAt'>> & { password?: string }
+  ): Promise<CustomerProfile | null>;
+  deleteCustomer(customerId: string): Promise<boolean>;
 
   listRegisters(customerId: string): Promise<RegisterItem[]>;
   getRegisterForSale(customerId: string, requestedRegisterId?: string | null): Promise<RegisterItem>;
@@ -147,9 +160,15 @@ const localJsonStore: DataStore = {
     return c ? { id: c.id, email: c.email, passwordHash: c.passwordHash } : null;
   },
   getCustomerProfile: async (id) => localRepo.getCustomerProfile(id),
+  countCustomers: async () => localRepo.countCustomers(),
+  countAdmins: async () => localRepo.countAdmins(),
+  listCustomers: async () => localRepo.listCustomers(),
   createCustomer: async (params) => localRepo.createCustomer(params),
   updateCustomerProfile: async (customerId, patch) =>
     localRepo.updateCustomerProfile(customerId, patch),
+  updateCustomerByAdmin: async (customerId, patch) =>
+    localRepo.updateCustomerByAdmin(customerId, patch),
+  deleteCustomer: async (customerId) => localRepo.deleteCustomer(customerId),
 
   listRegisters: async (customerId) => localRepo.listRegisters(customerId),
   getRegisterForSale: async (customerId, requestedRegisterId) =>

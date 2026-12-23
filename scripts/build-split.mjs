@@ -18,7 +18,7 @@ fs.cpSync(path.join(root, 'dist'), feDir, { recursive: true });
 
 fs.writeFileSync(
   path.join(feDir, '.env.example'),
-  `# Adresa samostatného BE serveru (nastavte před spuštěním 'npm run build:split')\nVITE_API_BASE_URL=https://impossible.cz:3050\n`,
+  `# Port samostatného BE serveru (připojí se k aktuální doméně, např. https://eet.impossible.cz:3050)\nAPP_PORT=3050\n\n# Volitelné: úplná adresa BE, pokud běží na jiné doméně\nVITE_API_BASE_URL=\n`,
   'utf8'
 );
 

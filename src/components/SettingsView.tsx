@@ -28,7 +28,7 @@ interface SettingsViewProps {
   tokenExpiresAt: string | null;
   printerState: PrinterConnectionState;
   onSaveSettings: (
-    partial: Partial<Omit<CustomerProfile, 'id' | 'email' | 'createdAt'>>
+    partial: Partial<Omit<CustomerProfile, 'id' | 'email' | 'role' | 'createdAt'>>
   ) => Promise<void>;
   onRenewJwt: () => Promise<void>;
   onLogout: () => Promise<void>;
@@ -64,7 +64,7 @@ export function SettingsView({
     e.preventDefault();
     setSaving(true);
     try {
-      const { id: _id, email: _email, createdAt: _ca, ...patch } = form;
+      const { id: _id, email: _email, role: _role, createdAt: _ca, ...patch } = form;
       await onSaveSettings(patch);
     } finally {
       setSaving(false);
@@ -117,6 +117,14 @@ export function SettingsView({
           </div>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
             <span className="font-semibold text-slate-900">{customer.email}</span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={
+                customer.role === 'admin' ? 'font-semibold text-teal-700' : 'text-slate-600'
+              }
+            >
+              {customer.role === 'admin' ? 'Administrátor' : 'Uživatel'}
+            </span>
             <span aria-hidden="true">·</span>
             <span>{customer.stallName}</span>
             <span aria-hidden="true">·</span>

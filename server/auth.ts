@@ -16,9 +16,12 @@ export const CERT_ENCRYPTION_KEY: Buffer = crypto
 export const ACCESS_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 hours
 export const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 
+export type UserRole = 'admin' | 'user';
+
 export interface JwtPayload {
   sub: string; // customerId
   email: string;
+  role?: UserRole;
   type: 'access' | 'refresh';
   jti: string;
   iat: number;
@@ -28,6 +31,7 @@ export interface JwtPayload {
 export interface AuthenticatedRequest extends Request {
   customerId?: string;
   customerEmail?: string;
+  customerRole?: UserRole;
   tokenExp?: number;
 }
 
@@ -65,6 +69,7 @@ export function sha256Hex(value: string): string {
 export function signJwt(params: {
   sub: string;
   email: string;
+  role?: UserRole;
   type: 'access' | 'refresh';
   ttlSeconds: number;
 }): { token: string; payload: JwtPayload } {
@@ -72,6 +77,7 @@ export function signJwt(params: {
   const payload: JwtPayload = {
     sub: params.sub,
     email: params.email,
+    role: params.role ?? 'user',
     type: params.type,
     jti: crypto.randomUUID(),
     iat: now,
@@ -145,6 +151,7 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
 
   req.customerId = payload.sub;
   req.customerEmail = payload.email;
+  req.customerRole = payload.role === 'admin' ? 'admin' : 'user';
   req.tokenExp = payload.exp;
   next();
 }

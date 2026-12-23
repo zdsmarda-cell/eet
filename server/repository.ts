@@ -2,22 +2,20 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  AdminUserItem,
   CartItem,
   CategorySummary,
   CustomerProfile,
   DaySummary,
+  EetEnvironment,
   ProductItem,
   ReceiptDetail,
   ReceiptListItem,
   RegisterItem,
+  UserRole,
   VatRate,
 } from '../src/types.ts';
 import { CERT_ENCRYPTION_KEY, hashPassword, sha256Hex } from './auth.ts';
-import {
-  buildEetStructuredMessage,
-  buildQrPayloadsServer,
-  calculateVatBreakdownServer,
-} from './eetEngine.ts';
 
 interface StoredCustomer extends CustomerProfile {
   passwordHash: string;
@@ -73,7 +71,7 @@ interface DatabaseState {
   refreshTokens: StoredRefreshToken[];
 }
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 4;
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
 const STORE_PATH = path.join(DATA_DIR, 'store.json');
 
@@ -117,416 +115,62 @@ function toPublicRegister(r: StoredRegister): RegisterItem {
 }
 
 function createSeedState(): DatabaseState {
-  const now = new Date();
-  const year = now.getFullYear();
-  const isoAtOffset = (daysAgo: number, hour: number, minute: number) => {
-    const d = new Date(now);
-    d.setDate(d.getDate() - daysAgo);
-    d.setHours(hour, minute, Math.floor((minute * 7) % 55), 0);
-    return d.toISOString();
-  };
+  const nowIso = new Date().toISOString();
+  const year = new Date().getFullYear();
+  const defaultRegId = 'reg-admin-1';
 
-  const c1: StoredCustomer = {
-    id: 'cust-novak',
-    email: 'novak@trhkasa.cz',
-    passwordHash: hashPassword('trhkasa2026'),
-    stallName: 'Stánek U Tržnice s.r.o.',
-    ownerName: 'Jan Novák',
-    street: 'Náměstí Míru',
-    houseNumber: '14',
-    postalCode: '120 00',
-    city: 'Praha 2',
-    ico: '04829173',
-    dic: 'CZ04829173',
+  const adminUser: StoredCustomer = {
+    id: 'cust-admin-1',
+    email: 'smarda@impossible.cz',
+    passwordHash: hashPassword('pokus'),
+    role: 'admin',
+    stallName: 'Administrátor',
+    ownerName: '',
+    street: '',
+    houseNumber: '',
+    postalCode: '',
+    city: '',
+    ico: '',
+    dic: '',
     isVatPayer: true,
     eetEnabled: true,
     eetEnvironment: 'playground',
     eetMode: 'regular',
     eetCustomUrl: '',
     simulateOffline: false,
-    activeRegisterId: 'reg-novak-1',
-    iban: 'CZ6508000000192000145399',
+    activeRegisterId: defaultRegId,
+    iban: '',
     receiptQrMode: 'eet',
-    receiptFooter: 'Děkujeme za návštěvu na trhu!',
+    receiptFooter: 'Děkujeme za nákup!',
     paperWidth: 58,
     diacriticsMode: 'ascii',
     autoPrintOnSale: true,
     receiptSeqYear: year,
-    receiptSeqNum: 5,
-    createdAt: isoAtOffset(30, 8, 0),
+    receiptSeqNum: 0,
+    createdAt: nowIso,
   };
 
-  const c2: StoredCustomer = {
-    id: 'cust-kralova',
-    email: 'kralova@trhkasa.cz',
-    passwordHash: hashPassword('trhkasa2026'),
-    stallName: 'Domácí pečivo Králová',
-    ownerName: 'Marie Králová',
-    street: 'Zelný trh',
-    houseNumber: '8',
-    postalCode: '602 00',
-    city: 'Brno',
-    ico: '73910482',
-    dic: '',
-    isVatPayer: false,
-    eetEnabled: true,
-    eetEnvironment: 'playground',
-    eetMode: 'regular',
-    eetCustomUrl: '',
-    simulateOffline: false,
-    activeRegisterId: 'reg-kralova-1',
-    iban: 'CZ3220100000002401234567',
-    receiptQrMode: 'both',
-    receiptFooter: 'Čerstvě upečeno s láskou.',
-    paperWidth: 58,
-    diacriticsMode: 'ascii',
-    autoPrintOnSale: true,
-    receiptSeqYear: year,
-    receiptSeqNum: 2,
-    createdAt: isoAtOffset(20, 8, 0),
+  const defaultRegister: StoredRegister = {
+    id: defaultRegId,
+    customerId: adminUser.id,
+    name: 'Hlavní pokladna',
+    idProvoz: '11',
+    idPokl: 'POKL-01',
+    certificateFileName: null,
+    certificateFingerprint: null,
+    certificateEncryptedBlob: null,
+    certificateUploadedAt: null,
+    active: true,
+    createdAt: nowIso,
   };
-
-  const registers: StoredRegister[] = [
-    {
-      id: 'reg-novak-1',
-      customerId: c1.id,
-      name: 'Pokladna 1 — Hlavní gril',
-      idProvoz: '11',
-      idPokl: 'STANEK-01',
-      certificateFileName: 'EET_CZ04829173_POKL01.p12',
-      certificateFingerprint: sha256Hex('demo-cert-novak-1'),
-      certificateEncryptedBlob: encryptCertificatePayload('REVNT19DRVJUX05PVkFLXzE=', ''),
-      certificateUploadedAt: isoAtOffset(29, 9, 15),
-      active: true,
-      createdAt: isoAtOffset(30, 8, 10),
-    },
-    {
-      id: 'reg-novak-2',
-      customerId: c1.id,
-      name: 'Pokladna 2 — Nápojový bar',
-      idProvoz: '11',
-      idPokl: 'STANEK-02',
-      certificateFileName: null,
-      certificateFingerprint: null,
-      certificateEncryptedBlob: null,
-      certificateUploadedAt: null,
-      active: true,
-      createdAt: isoAtOffset(15, 10, 0),
-    },
-    {
-      id: 'reg-kralova-1',
-      customerId: c2.id,
-      name: 'Mobilní pokladna Zelný trh',
-      idProvoz: '24',
-      idPokl: 'BRNO-01',
-      certificateFileName: 'EET_KRALOVA_2026.p12',
-      certificateFingerprint: sha256Hex('demo-cert-kralova-1'),
-      certificateEncryptedBlob: encryptCertificatePayload('REVNT19DRVJUX0tSQUxPVkFfMQ==', ''),
-      certificateUploadedAt: isoAtOffset(18, 11, 0),
-      active: true,
-      createdAt: isoAtOffset(20, 8, 10),
-    },
-  ];
-
-  const categories: StoredCategory[] = [
-    { id: 'cat-1-grill', customerId: c1.id, name: 'Gril & Teplé', sortOrder: 1, active: true },
-    { id: 'cat-1-drinks', customerId: c1.id, name: 'Nápoje', sortOrder: 2, active: true },
-    { id: 'cat-1-sweet', customerId: c1.id, name: 'Sladké pečivo', sortOrder: 3, active: true },
-    { id: 'cat-1-other', customerId: c1.id, name: 'Zálohy & Ostatní', sortOrder: 4, active: true },
-    { id: 'cat-2-kolace', customerId: c2.id, name: 'Koláče & Frgály', sortOrder: 1, active: true },
-    { id: 'cat-2-coffee', customerId: c2.id, name: 'Káva & Čaj', sortOrder: 2, active: true },
-  ];
-
-  const products: StoredProduct[] = [
-    { id: 'prod-101', customerId: c1.id, categoryId: 'cat-1-grill', name: 'Grilovaná klobása', defaultPrice: 115, vatRate: 12, sortOrder: 1, active: true },
-    { id: 'prod-102', customerId: c1.id, categoryId: 'cat-1-grill', name: 'Langoš česnek a sýr', defaultPrice: 110, vatRate: 12, sortOrder: 2, active: true },
-    { id: 'prod-103', customerId: c1.id, categoryId: 'cat-1-grill', name: 'Domácí bramborák', defaultPrice: 85, vatRate: 12, sortOrder: 3, active: true },
-    { id: 'prod-104', customerId: c1.id, categoryId: 'cat-1-grill', name: 'Vážené maso / uzenina (cena ručně)', defaultPrice: null, vatRate: 12, sortOrder: 4, active: true },
-    { id: 'prod-105', customerId: c1.id, categoryId: 'cat-1-drinks', name: 'Svařené víno 0,2 l', defaultPrice: 75, vatRate: 21, sortOrder: 1, active: true },
-    { id: 'prod-106', customerId: c1.id, categoryId: 'cat-1-drinks', name: 'Čepovaný ležák 0,5 l', defaultPrice: 65, vatRate: 21, sortOrder: 2, active: true },
-    { id: 'prod-107', customerId: c1.id, categoryId: 'cat-1-drinks', name: 'Malinová limonáda 0,4 l', defaultPrice: 55, vatRate: 21, sortOrder: 3, active: true },
-    { id: 'prod-108', customerId: c1.id, categoryId: 'cat-1-drinks', name: 'Espresso / Lungo', defaultPrice: 60, vatRate: 21, sortOrder: 4, active: true },
-    { id: 'prod-109', customerId: c1.id, categoryId: 'cat-1-sweet', name: 'Trdelník skořice', defaultPrice: 90, vatRate: 12, sortOrder: 1, active: true },
-    { id: 'prod-110', customerId: c1.id, categoryId: 'cat-1-sweet', name: 'Valašský frgál', defaultPrice: 70, vatRate: 12, sortOrder: 2, active: true },
-    { id: 'prod-111', customerId: c1.id, categoryId: 'cat-1-other', name: 'Vratný kelímek (záloha)', defaultPrice: 50, vatRate: 0, sortOrder: 1, active: true },
-    { id: 'prod-112', customerId: c1.id, categoryId: 'cat-1-other', name: 'Ochutnávka / sumární evidence', defaultPrice: null, vatRate: 0, sortOrder: 2, active: true },
-    { id: 'prod-201', customerId: c2.id, categoryId: 'cat-2-kolace', name: 'Makový frgál celý', defaultPrice: 185, vatRate: 0, sortOrder: 1, active: true },
-    { id: 'prod-202', customerId: c2.id, categoryId: 'cat-2-kolace', name: 'Tvarohový koláček', defaultPrice: 45, vatRate: 0, sortOrder: 2, active: true },
-    { id: 'prod-203', customerId: c2.id, categoryId: 'cat-2-kolace', name: 'Mix pečiva do krabičky (dle váhy)', defaultPrice: null, vatRate: 0, sortOrder: 3, active: true },
-    { id: 'prod-204', customerId: c2.id, categoryId: 'cat-2-coffee', name: 'Filtrovaná káva 0,3 l', defaultPrice: 65, vatRate: 0, sortOrder: 1, active: true },
-    { id: 'prod-205', customerId: c2.id, categoryId: 'cat-2-coffee', name: 'Bylinkový čaj', defaultPrice: 50, vatRate: 0, sortOrder: 2, active: true },
-  ];
-
-  const makeSeedReceipt = (params: {
-    customer: StoredCustomer;
-    register: StoredRegister;
-    seq: number;
-    createdAt: string;
-    items: CartItem[];
-    paymentMethod: 'cash' | 'qr' | 'card';
-    kind: 'immediate' | 'delayed' | 'pending' | 'no_eet' | 'summary_only';
-    delayedMinutes?: number;
-  }): StoredReceipt => {
-    const receiptNumber = `${year}-${String(params.seq).padStart(4, '0')}`;
-    const isSummaryOnly = params.kind === 'summary_only';
-    const totalAmount = isSummaryOnly
-      ? null
-      : params.items.reduce((s, i) => s + (i.unitPrice ?? 0) * i.quantity, 0);
-    const vatBreakdown = calculateVatBreakdownServer(params.items, params.customer.isVatPayer);
-    const profile = stripSensitiveCustomer(params.customer);
-    const pubReg = toPublicRegister(params.register);
-
-    let eet: ReceiptDetail['eet'];
-    if (params.kind === 'no_eet' || params.kind === 'summary_only' || totalAmount === null) {
-      eet = {
-        requested: false,
-        status: 'not_registered',
-        environment: profile.eetEnvironment,
-        mode: 'regular',
-        attempts: 0,
-        transmissions: [],
-      };
-    } else {
-      const built = buildEetStructuredMessage({
-        customer: profile,
-        register: pubReg,
-        receiptNumber,
-        createdAt: params.createdAt,
-        totalAmount,
-        vatBreakdown,
-        firstSubmission: params.kind !== 'delayed',
-      });
-      const fikHash = crypto.createHash('sha256').update(`${built.bkp}:${receiptNumber}`).digest('hex');
-      const fik = `${fikHash.slice(0, 8)}-${fikHash.slice(8, 12)}-4${fikHash.slice(13, 16)}-b${fikHash.slice(17, 20)}-${fikHash.slice(20, 32)}-ff`;
-
-      if (params.kind === 'immediate') {
-        const sentAt = new Date(new Date(params.createdAt).getTime() + 450).toISOString();
-        eet = {
-          requested: true,
-          status: 'sent_immediate',
-          environment: 'playground',
-          mode: 'regular',
-          fik,
-          bkp: built.bkp,
-          pkp: built.pkp,
-          sentAt,
-          attempts: 1,
-          structuredData: built.structuredData,
-          xmlPayload: built.xmlPayload,
-          transmissions: [
-            {
-              id: `tx-seed-${params.seq}-1`,
-              attemptedAt: sentAt,
-              environment: 'playground',
-              outcome: 'sent_immediate',
-              firstSubmission: true,
-              fik,
-              message: 'Evidováno ihned online při prodeji (Playground).',
-            },
-          ],
-        };
-      } else if (params.kind === 'delayed') {
-        const delayedAt = new Date(
-          new Date(params.createdAt).getTime() + (params.delayedMinutes ?? 42) * 60_000
-        ).toISOString();
-        eet = {
-          requested: true,
-          status: 'sent_delayed',
-          environment: 'playground',
-          mode: 'regular',
-          fik,
-          bkp: built.bkp,
-          pkp: built.pkp,
-          generatedOfflineAt: params.createdAt,
-          sentAt: delayedAt,
-          attempts: 2,
-          structuredData: built.structuredData,
-          xmlPayload: built.xmlPayload,
-          transmissions: [
-            {
-              id: `tx-seed-${params.seq}-1`,
-              attemptedAt: params.createdAt,
-              environment: 'playground',
-              outcome: 'queued_offline',
-              firstSubmission: true,
-              message: 'Výpadek signálu na trhu — vystaveno offline (PKP/BKP).',
-            },
-            {
-              id: `tx-seed-${params.seq}-2`,
-              attemptedAt: delayedAt,
-              environment: 'playground',
-              outcome: 'sent_delayed',
-              firstSubmission: false,
-              fik,
-              message: 'Doposláno na EET po obnovení připojení (Playground).',
-            },
-          ],
-        };
-      } else {
-        eet = {
-          requested: true,
-          status: 'pending_offline',
-          environment: 'playground',
-          mode: 'regular',
-          bkp: built.bkp,
-          pkp: built.pkp,
-          generatedOfflineAt: params.createdAt,
-          attempts: 1,
-          lastError: 'Bez signálu na stánku — čeká na doposlání.',
-          structuredData: built.structuredData,
-          xmlPayload: built.xmlPayload,
-          transmissions: [
-            {
-              id: `tx-seed-${params.seq}-1`,
-              attemptedAt: params.createdAt,
-              environment: 'playground',
-              outcome: 'queued_offline',
-              firstSubmission: true,
-              message: 'Bez signálu na stánku — čeká na doposlání.',
-            },
-          ],
-        };
-      }
-    }
-
-    const { qrPayload, spaydPayload } = buildQrPayloadsServer({
-      customer: profile,
-      idProvoz: params.register.idProvoz,
-      idPokl: params.register.idPokl,
-      receiptNumber,
-      createdAt: params.createdAt,
-      totalAmount,
-      eet,
-    });
-
-    return {
-      id: `rcp-seed-${params.customer.id}-${params.seq}`,
-      customerId: params.customer.id,
-      registerId: params.register.id,
-      registerName: params.register.name,
-      idProvoz: params.register.idProvoz,
-      idPokl: params.register.idPokl,
-      receiptNumber,
-      createdAt: params.createdAt,
-      saleDate: toDateStr(params.createdAt),
-      saleMonth: toMonthStr(params.createdAt),
-      items: params.items,
-      totalAmount,
-      isSummaryOnly,
-      paymentMethod: params.paymentMethod,
-      cashReceived:
-        params.paymentMethod === 'cash' && totalAmount !== null
-          ? Math.ceil(totalAmount / 100) * 100
-          : undefined,
-      cashChange:
-        params.paymentMethod === 'cash' && totalAmount !== null
-          ? Math.ceil(totalAmount / 100) * 100 - totalAmount
-          : undefined,
-      isVatPayerSnapshot: params.customer.isVatPayer,
-      vatBreakdown,
-      eet,
-      isStorno: false,
-      qrPayload,
-      spaydPayload,
-    };
-  };
-
-  const regN1 = registers[0];
-  const regK1 = registers[2];
-
-  const receipts: StoredReceipt[] = [
-    makeSeedReceipt({
-      customer: c1,
-      register: regN1,
-      seq: 5,
-      createdAt: isoAtOffset(0, 11, 24),
-      paymentMethod: 'cash',
-      kind: 'immediate',
-      items: [
-        { lineId: 'l1', productId: 'prod-101', categoryName: 'Gril & Teplé', name: 'Grilovaná klobása', unitPrice: 115, quantity: 2, vatRate: 12 },
-        { lineId: 'l2', productId: 'prod-105', categoryName: 'Nápoje', name: 'Svařené víno 0,2 l', unitPrice: 75, quantity: 2, vatRate: 21 },
-      ],
-    }),
-    makeSeedReceipt({
-      customer: c1,
-      register: regN1,
-      seq: 4,
-      createdAt: isoAtOffset(0, 10, 12),
-      paymentMethod: 'qr',
-      kind: 'delayed',
-      delayedMinutes: 37,
-      items: [
-        { lineId: 'l3', productId: 'prod-102', categoryName: 'Gril & Teplé', name: 'Langoš česnek a sýr', unitPrice: 110, quantity: 1, vatRate: 12 },
-        { lineId: 'l4', productId: 'prod-107', categoryName: 'Nápoje', name: 'Malinová limonáda 0,4 l', unitPrice: 55, quantity: 1, vatRate: 21 },
-      ],
-    }),
-    makeSeedReceipt({
-      customer: c1,
-      register: regN1,
-      seq: 3,
-      createdAt: isoAtOffset(0, 9, 45),
-      paymentMethod: 'cash',
-      kind: 'pending',
-      items: [
-        { lineId: 'l5', productId: 'prod-109', categoryName: 'Sladké pečivo', name: 'Trdelník skořice', unitPrice: 90, quantity: 2, vatRate: 12 },
-      ],
-    }),
-    makeSeedReceipt({
-      customer: c1,
-      register: regN1,
-      seq: 2,
-      createdAt: isoAtOffset(1, 15, 18),
-      paymentMethod: 'card',
-      kind: 'immediate',
-      items: [
-        { lineId: 'l6', productId: 'prod-104', categoryName: 'Gril & Teplé', name: 'Vážené maso / uzenina (cena ručně)', unitPrice: 245, quantity: 1, vatRate: 12 },
-        { lineId: 'l7', productId: 'prod-106', categoryName: 'Nápoje', name: 'Čepovaný ležák 0,5 l', unitPrice: 65, quantity: 2, vatRate: 21 },
-      ],
-    }),
-    makeSeedReceipt({
-      customer: c1,
-      register: regN1,
-      seq: 1,
-      createdAt: isoAtOffset(1, 13, 5),
-      paymentMethod: 'cash',
-      kind: 'summary_only',
-      items: [
-        { lineId: 'l8', productId: 'prod-112', categoryName: 'Zálohy & Ostatní', name: 'Ochutnávka / sumární evidence', unitPrice: null, quantity: 3, vatRate: 0 },
-      ],
-    }),
-    makeSeedReceipt({
-      customer: c2,
-      register: regK1,
-      seq: 2,
-      createdAt: isoAtOffset(0, 10, 35),
-      paymentMethod: 'cash',
-      kind: 'immediate',
-      items: [
-        { lineId: 'l9', productId: 'prod-201', categoryName: 'Koláče & Frgály', name: 'Makový frgál celý', unitPrice: 185, quantity: 1, vatRate: 0 },
-        { lineId: 'l10', productId: 'prod-204', categoryName: 'Káva & Čaj', name: 'Filtrovaná káva 0,3 l', unitPrice: 65, quantity: 1, vatRate: 0 },
-      ],
-    }),
-    makeSeedReceipt({
-      customer: c2,
-      register: regK1,
-      seq: 1,
-      createdAt: isoAtOffset(1, 14, 20),
-      paymentMethod: 'qr',
-      kind: 'delayed',
-      delayedMinutes: 25,
-      items: [
-        { lineId: 'l11', productId: 'prod-203', categoryName: 'Koláče & Frgály', name: 'Mix pečiva do krabičky (dle váhy)', unitPrice: 160, quantity: 1, vatRate: 0 },
-      ],
-    }),
-  ];
 
   return {
     schemaVersion: SCHEMA_VERSION,
-    customers: [c1, c2],
-    registers,
-    categories,
-    products,
-    receipts,
+    customers: [adminUser],
+    registers: [defaultRegister],
+    categories: [],
+    products: [],
+    receipts: [],
     refreshTokens: [],
   };
 }
@@ -587,9 +231,28 @@ class ServerRepository {
     return c ? stripSensitiveCustomer(c) : null;
   }
 
+  countCustomers(): number {
+    return this.state.customers.length;
+  }
+
+  countAdmins(): number {
+    return this.state.customers.filter((c) => c.role === 'admin').length;
+  }
+
+  listCustomers(): AdminUserItem[] {
+    return this.state.customers
+      .slice()
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((c) => ({
+        ...stripSensitiveCustomer(c),
+        registersCount: this.state.registers.filter((r) => r.customerId === c.id).length,
+      }));
+  }
+
   createCustomer(params: {
     email: string;
     password: string;
+    role?: UserRole;
     stallName: string;
     ownerName: string;
     street: string;
@@ -599,6 +262,7 @@ class ServerRepository {
     ico: string;
     dic: string;
     isVatPayer: boolean;
+    eetEnvironment?: EetEnvironment;
   }): CustomerProfile {
     const nowIso = new Date().toISOString();
     const id = `cust-${crypto.randomUUID().slice(0, 8)}`;
@@ -608,6 +272,7 @@ class ServerRepository {
       id,
       email: params.email.trim().toLowerCase(),
       passwordHash: hashPassword(params.password),
+      role: params.role === 'admin' ? 'admin' : 'user',
       stallName: params.stallName.trim(),
       ownerName: params.ownerName.trim() || params.stallName.trim(),
       street: params.street.trim(),
@@ -618,7 +283,7 @@ class ServerRepository {
       dic: params.dic.trim(),
       isVatPayer: params.isVatPayer,
       eetEnabled: true,
-      eetEnvironment: 'playground',
+      eetEnvironment: params.eetEnvironment === 'production' ? 'production' : 'playground',
       eetMode: 'regular',
       eetCustomUrl: '',
       simulateOffline: false,
@@ -689,13 +354,41 @@ class ServerRepository {
 
   updateCustomerProfile(
     customerId: string,
-    patch: Partial<Omit<CustomerProfile, 'id' | 'email' | 'createdAt'>>
+    patch: Partial<Omit<CustomerProfile, 'id' | 'email' | 'role' | 'createdAt'>>
   ): CustomerProfile | null {
     const customer = this.findCustomerById(customerId);
     if (!customer) return null;
     Object.assign(customer, patch);
     this.saveToDisk();
     return stripSensitiveCustomer(customer);
+  }
+
+  updateCustomerByAdmin(
+    customerId: string,
+    patch: Partial<Omit<CustomerProfile, 'id' | 'createdAt'>> & { password?: string }
+  ): CustomerProfile | null {
+    const customer = this.findCustomerById(customerId);
+    if (!customer) return null;
+    const { password, ...rest } = patch;
+    Object.assign(customer, rest);
+    if (password && password.length >= 5) {
+      customer.passwordHash = hashPassword(password);
+    }
+    this.saveToDisk();
+    return stripSensitiveCustomer(customer);
+  }
+
+  deleteCustomer(customerId: string): boolean {
+    const before = this.state.customers.length;
+    this.state.customers = this.state.customers.filter((c) => c.id !== customerId);
+    if (this.state.customers.length === before) return false;
+    this.state.registers = this.state.registers.filter((r) => r.customerId !== customerId);
+    this.state.categories = this.state.categories.filter((c) => c.customerId !== customerId);
+    this.state.products = this.state.products.filter((p) => p.customerId !== customerId);
+    this.state.receipts = this.state.receipts.filter((r) => r.customerId !== customerId);
+    this.state.refreshTokens = this.state.refreshTokens.filter((t) => t.customerId !== customerId);
+    this.saveToDisk();
+    return true;
   }
 
   // ---- Registers (Pokladny & EET Certifikáty) ----

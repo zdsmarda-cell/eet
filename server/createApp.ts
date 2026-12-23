@@ -85,6 +85,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     const access = signJwt({
       sub: customer.id,
       email: customer.email,
+      role: customer.role,
       type: 'access',
       ttlSeconds: ACCESS_TOKEN_TTL_SECONDS,
     });
@@ -92,6 +93,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     const refresh = signJwt({
       sub: customer.id,
       email: customer.email,
+      role: customer.role,
       type: 'refresh',
       ttlSeconds: REFRESH_TOKEN_TTL_SECONDS,
     });
@@ -109,6 +111,64 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       expiresAt: new Date(access.payload.exp * 1000).toISOString(),
       customer,
     };
+  }
+
+  const requireAdmin = asyncRoute(async (req, res, next) => {
+    const actor = await store.getCustomerProfile(req.customerId!);
+    if (!actor || actor.role !== 'admin') {
+      res.status(403).json({ error: 'Tato akce vyžaduje oprávnění administrátora (role admin).' });
+      return;
+    }
+    req.customerRole = 'admin';
+    next();
+  });
+
+  function extractCustomerSettingsPatch(
+    body: Record<string, unknown>
+  ): Partial<Omit<CustomerProfile, 'id' | 'email' | 'role' | 'createdAt'>> {
+    const patch: Partial<Omit<CustomerProfile, 'id' | 'email' | 'role' | 'createdAt'>> = {};
+    if (typeof body.stallName === 'string') patch.stallName = body.stallName.trim().slice(0, 160);
+    if (typeof body.ownerName === 'string') patch.ownerName = body.ownerName.trim().slice(0, 160);
+    if (typeof body.street === 'string') patch.street = body.street.trim().slice(0, 160);
+    if (typeof body.houseNumber === 'string')
+      patch.houseNumber = body.houseNumber.trim().slice(0, 32);
+    if (typeof body.postalCode === 'string')
+      patch.postalCode = body.postalCode.trim().slice(0, 16);
+    if (typeof body.city === 'string') patch.city = body.city.trim().slice(0, 120);
+    if (typeof body.ico === 'string') patch.ico = body.ico.trim().slice(0, 20);
+    if (typeof body.dic === 'string') patch.dic = body.dic.trim().slice(0, 24);
+    if (typeof body.isVatPayer === 'boolean') patch.isVatPayer = body.isVatPayer;
+    if (typeof body.eetEnabled === 'boolean') patch.eetEnabled = body.eetEnabled;
+    if (body.eetEnvironment === 'playground' || body.eetEnvironment === 'production') {
+      patch.eetEnvironment = body.eetEnvironment;
+    }
+    if (body.eetMode === 'regular' || body.eetMode === 'simplified') patch.eetMode = body.eetMode;
+    if (typeof body.eetCustomUrl === 'string')
+      patch.eetCustomUrl = body.eetCustomUrl.trim().slice(0, 512);
+    if (typeof body.simulateOffline === 'boolean') patch.simulateOffline = body.simulateOffline;
+    if (typeof body.activeRegisterId === 'string' || body.activeRegisterId === null) {
+      patch.activeRegisterId = body.activeRegisterId;
+    }
+    if (typeof body.iban === 'string') patch.iban = body.iban.trim().toUpperCase().slice(0, 40);
+    if (
+      body.receiptQrMode === 'eet' ||
+      body.receiptQrMode === 'spayd' ||
+      body.receiptQrMode === 'both'
+    ) {
+      patch.receiptQrMode = body.receiptQrMode;
+    }
+    if (typeof body.receiptFooter === 'string')
+      patch.receiptFooter = body.receiptFooter.slice(0, 255);
+    if (body.paperWidth === 58 || body.paperWidth === 80) patch.paperWidth = body.paperWidth;
+    if (
+      body.diacriticsMode === 'ascii' ||
+      body.diacriticsMode === 'cp852' ||
+      body.diacriticsMode === 'utf8'
+    ) {
+      patch.diacriticsMode = body.diacriticsMode;
+    }
+    if (typeof body.autoPrintOnSale === 'boolean') patch.autoPrintOnSale = body.autoPrintOnSale;
+    return patch;
   }
 
   // ---- Health Check ----
@@ -170,8 +230,8 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         res.status(400).json({ error: 'Zadejte platný e-mail.' });
         return;
       }
-      if (password.length < 6) {
-        res.status(400).json({ error: 'Heslo musí mít alespoň 6 znaků.' });
+      if (password.length < 5) {
+        res.status(400).json({ error: 'Heslo musí mít alespoň 5 znaků.' });
         return;
       }
       if (!stallName) {
@@ -187,9 +247,12 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         return;
       }
 
+      // Public self-registration: first ever account becomes admin, all subsequent accounts are strictly 'user'
+      const existingCount = await store.countCustomers();
       const profile = await store.createCustomer({
         email,
         password,
+        role: existingCount === 0 ? 'admin' : 'user',
         stallName,
         ownerName,
         street,
@@ -271,57 +334,276 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     '/api/customer/settings',
     requireAuth,
     asyncRoute(async (req, res) => {
-      const body = req.body ?? {};
-      const patch: Partial<Omit<CustomerProfile, 'id' | 'email' | 'createdAt'>> = {};
-
-      if (typeof body.stallName === 'string') patch.stallName = body.stallName.trim().slice(0, 160);
-      if (typeof body.ownerName === 'string') patch.ownerName = body.ownerName.trim().slice(0, 160);
-      if (typeof body.street === 'string') patch.street = body.street.trim().slice(0, 160);
-      if (typeof body.houseNumber === 'string')
-        patch.houseNumber = body.houseNumber.trim().slice(0, 32);
-      if (typeof body.postalCode === 'string')
-        patch.postalCode = body.postalCode.trim().slice(0, 16);
-      if (typeof body.city === 'string') patch.city = body.city.trim().slice(0, 120);
-      if (typeof body.ico === 'string') patch.ico = body.ico.trim().slice(0, 20);
-      if (typeof body.dic === 'string') patch.dic = body.dic.trim().slice(0, 24);
-      if (typeof body.isVatPayer === 'boolean') patch.isVatPayer = body.isVatPayer;
-      if (typeof body.eetEnabled === 'boolean') patch.eetEnabled = body.eetEnabled;
-      if (body.eetEnvironment === 'playground' || body.eetEnvironment === 'production') {
-        patch.eetEnvironment = body.eetEnvironment;
-      }
-      if (body.eetMode === 'regular' || body.eetMode === 'simplified') patch.eetMode = body.eetMode;
-      if (typeof body.eetCustomUrl === 'string')
-        patch.eetCustomUrl = body.eetCustomUrl.trim().slice(0, 512);
-      if (typeof body.simulateOffline === 'boolean') patch.simulateOffline = body.simulateOffline;
-      if (typeof body.activeRegisterId === 'string' || body.activeRegisterId === null) {
-        patch.activeRegisterId = body.activeRegisterId;
-      }
-      if (typeof body.iban === 'string') patch.iban = body.iban.trim().toUpperCase().slice(0, 40);
-      if (
-        body.receiptQrMode === 'eet' ||
-        body.receiptQrMode === 'spayd' ||
-        body.receiptQrMode === 'both'
-      ) {
-        patch.receiptQrMode = body.receiptQrMode;
-      }
-      if (typeof body.receiptFooter === 'string')
-        patch.receiptFooter = body.receiptFooter.slice(0, 255);
-      if (body.paperWidth === 58 || body.paperWidth === 80) patch.paperWidth = body.paperWidth;
-      if (
-        body.diacriticsMode === 'ascii' ||
-        body.diacriticsMode === 'cp852' ||
-        body.diacriticsMode === 'utf8'
-      ) {
-        patch.diacriticsMode = body.diacriticsMode;
-      }
-      if (typeof body.autoPrintOnSale === 'boolean') patch.autoPrintOnSale = body.autoPrintOnSale;
-
+      const patch = extractCustomerSettingsPatch((req.body ?? {}) as Record<string, unknown>);
       const updated = await store.updateCustomerProfile(req.customerId!, patch);
       if (!updated) {
         res.status(404).json({ error: 'Zákazník nenalezen.' });
         return;
       }
       res.json({ customer: updated });
+    })
+  );
+
+  // ---- Admin-Only User Management (RBAC: role === 'admin') ----
+
+  app.get(
+    '/api/admin/users',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (_req, res) => {
+      const users = await store.listCustomers();
+      res.json({ users });
+    })
+  );
+
+  app.post(
+    '/api/admin/users',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const role = req.body?.role === 'admin' ? 'admin' : 'user';
+      const stallName = typeof req.body?.stallName === 'string' ? req.body.stallName.trim() : '';
+      const ownerName = typeof req.body?.ownerName === 'string' ? req.body.ownerName.trim() : '';
+      const street = typeof req.body?.street === 'string' ? req.body.street.trim() : '';
+      const houseNumber =
+        typeof req.body?.houseNumber === 'string' ? req.body.houseNumber.trim() : '';
+      const postalCode =
+        typeof req.body?.postalCode === 'string' ? req.body.postalCode.trim() : '';
+      const city = typeof req.body?.city === 'string' ? req.body.city.trim() : '';
+      const ico = typeof req.body?.ico === 'string' ? req.body.ico.trim() : '';
+      const dic = typeof req.body?.dic === 'string' ? req.body.dic.trim() : '';
+      const isVatPayer = Boolean(req.body?.isVatPayer);
+      const eetEnvironment =
+        req.body?.eetEnvironment === 'production' ? 'production' : 'playground';
+
+      if (!email || !email.includes('@') || email.length > 180) {
+        res.status(400).json({ error: 'Zadejte platný e-mail uživatele.' });
+        return;
+      }
+      if (password.length < 5) {
+        res.status(400).json({ error: 'Heslo musí mít alespoň 5 znaků.' });
+        return;
+      }
+      if (!stallName) {
+        res.status(400).json({ error: 'Zadejte název společnosti / provozovny.' });
+        return;
+      }
+      if (!ico) {
+        res.status(400).json({ error: 'Zadejte IČ společnosti.' });
+        return;
+      }
+      if (await store.findCustomerByEmail(email)) {
+        res.status(409).json({ error: 'Uživatel s tímto e-mailem již existuje.' });
+        return;
+      }
+
+      const user = await store.createCustomer({
+        email,
+        password,
+        role,
+        stallName,
+        ownerName,
+        street,
+        houseNumber,
+        postalCode,
+        city,
+        ico,
+        dic,
+        isVatPayer,
+        eetEnvironment,
+      });
+      res.status(201).json({ user: { ...user, registersCount: 1 } });
+    })
+  );
+
+  app.patch(
+    '/api/admin/users/:id',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const targetId = String(req.params.id);
+      const existing = await store.getCustomerProfile(targetId);
+      if (!existing) {
+        res.status(404).json({ error: 'Uživatel nebyl nalezen.' });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const patch: Partial<Omit<CustomerProfile, 'id' | 'createdAt'>> & { password?: string } =
+        extractCustomerSettingsPatch(body);
+
+      if (typeof body.email === 'string' && body.email.trim()) {
+        const cleanEmail = body.email.trim().toLowerCase();
+        if (!cleanEmail.includes('@') || cleanEmail.length > 180) {
+          res.status(400).json({ error: 'Zadejte platný e-mail.' });
+          return;
+        }
+        const byEmail = await store.findCustomerByEmail(cleanEmail);
+        if (byEmail && byEmail.id !== targetId) {
+          res.status(409).json({ error: 'Tento e-mail již používá jiný účet.' });
+          return;
+        }
+        patch.email = cleanEmail;
+      }
+
+      if (body.role === 'admin' || body.role === 'user') {
+        if (existing.role === 'admin' && body.role === 'user') {
+          const adminsCount = await store.countAdmins();
+          if (adminsCount <= 1) {
+            res.status(400).json({ error: 'Nelze odebrat roli poslednímu administrátorovi.' });
+            return;
+          }
+        }
+        patch.role = body.role;
+      }
+
+      if (typeof body.password === 'string' && body.password.length > 0) {
+        if (body.password.length < 5) {
+          res.status(400).json({ error: 'Nové heslo musí mít alespoň 5 znaků.' });
+          return;
+        }
+        patch.password = body.password;
+      }
+
+      const updated = await store.updateCustomerByAdmin(targetId, patch);
+      if (!updated) {
+        res.status(404).json({ error: 'Uživatel nebyl nalezen.' });
+        return;
+      }
+      const regs = await store.listRegisters(targetId);
+      res.json({ user: { ...updated, registersCount: regs.length } });
+    })
+  );
+
+  app.delete(
+    '/api/admin/users/:id',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const targetId = String(req.params.id);
+      if (targetId === req.customerId) {
+        res.status(400).json({ error: 'Nelze smazat vlastní přihlášený účet.' });
+        return;
+      }
+      const existing = await store.getCustomerProfile(targetId);
+      if (!existing) {
+        res.status(404).json({ error: 'Uživatel nebyl nalezen.' });
+        return;
+      }
+      if (existing.role === 'admin' && (await store.countAdmins()) <= 1) {
+        res.status(400).json({ error: 'Nelze smazat posledního administrátora.' });
+        return;
+      }
+      await store.deleteCustomer(targetId);
+      res.json({ ok: true });
+    })
+  );
+
+  app.get(
+    '/api/admin/users/:id/registers',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const targetId = String(req.params.id);
+      const existing = await store.getCustomerProfile(targetId);
+      if (!existing) {
+        res.status(404).json({ error: 'Uživatel nebyl nalezen.' });
+        return;
+      }
+      res.json({ registers: await store.listRegisters(targetId) });
+    })
+  );
+
+  app.post(
+    '/api/admin/users/:id/registers',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const targetId = String(req.params.id);
+      if (!(await store.getCustomerProfile(targetId))) {
+        res.status(404).json({ error: 'Uživatel nebyl nalezen.' });
+        return;
+      }
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      const idProvoz = typeof req.body?.idProvoz === 'string' ? req.body.idProvoz.trim() : '11';
+      const idPokl = typeof req.body?.idPokl === 'string' ? req.body.idPokl.trim() : 'POKL-01';
+      const certificateFileName =
+        typeof req.body?.certificateFileName === 'string' ? req.body.certificateFileName : null;
+      const certificateBase64 =
+        typeof req.body?.certificateBase64 === 'string' ? req.body.certificateBase64 : null;
+      const certificatePassphrase =
+        typeof req.body?.certificatePassphrase === 'string' ? req.body.certificatePassphrase : '';
+
+      if (!name || name.length > 160) {
+        res.status(400).json({ error: 'Zadejte název pokladny.' });
+        return;
+      }
+      if (certificateBase64 && certificateBase64.length > 1_500_000) {
+        res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
+        return;
+      }
+
+      const register = await store.createRegister({
+        customerId: targetId,
+        name,
+        idProvoz,
+        idPokl,
+        certificateFileName,
+        certificateBase64,
+        certificatePassphrase,
+      });
+      res.status(201).json({ register });
+    })
+  );
+
+  app.patch(
+    '/api/admin/users/:id/registers/:registerId',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const targetId = String(req.params.id);
+      const registerId = String(req.params.registerId);
+      const body = req.body ?? {};
+      if (typeof body.certificateBase64 === 'string' && body.certificateBase64.length > 1_500_000) {
+        res.status(400).json({ error: 'Soubor certifikátu je příliš velký (max 1 MB).' });
+        return;
+      }
+
+      const updated = await store.updateRegister(targetId, registerId, {
+        name: typeof body.name === 'string' ? body.name : undefined,
+        idProvoz: typeof body.idProvoz === 'string' ? body.idProvoz : undefined,
+        idPokl: typeof body.idPokl === 'string' ? body.idPokl : undefined,
+        active: typeof body.active === 'boolean' ? body.active : undefined,
+        certificateFileName:
+          typeof body.certificateFileName === 'string' ? body.certificateFileName : undefined,
+        certificateBase64:
+          typeof body.certificateBase64 === 'string' ? body.certificateBase64 : undefined,
+        certificatePassphrase:
+          typeof body.certificatePassphrase === 'string' ? body.certificatePassphrase : undefined,
+        removeCertificate: Boolean(body.removeCertificate),
+      });
+
+      if (!updated) {
+        res.status(404).json({ error: 'Pokladna nebyla nalezena.' });
+        return;
+      }
+      res.json({ register: updated });
+    })
+  );
+
+  app.delete(
+    '/api/admin/users/:id/registers/:registerId',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const ok = await store.deleteRegister(String(req.params.id), String(req.params.registerId));
+      if (!ok) {
+        res.status(404).json({ error: 'Pokladna nebyla nalezena.' });
+        return;
+      }
+      res.json({ ok: true });
     })
   );
 

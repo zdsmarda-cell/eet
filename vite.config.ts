@@ -2,13 +2,43 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
+  const localEnv = loadEnv(mode, process.cwd(), '');
+  const siblingBeEnv = loadEnv(mode, path.resolve(process.cwd(), '../backend'), '');
+  const rawAppPort = (
+    localEnv.APP_PORT ||
+    siblingBeEnv.APP_PORT ||
+    process.env.APP_PORT ||
+    ''
+  ).trim();
+  const validAppPort = /^\d+$/.test(rawAppPort) ? rawAppPort : '';
+  if (validAppPort && !process.env.APP_PORT) {
+    process.env.APP_PORT = validAppPort;
+  }
+
   return {
+    envPrefix: ['VITE_', 'APP_PORT'],
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'inject-app-port-meta',
+        transformIndexHtml(html: string) {
+          if (!validAppPort) return html;
+          return {
+            html,
+            tags: [
+              {
+                tag: 'meta',
+                attrs: {name: 'trhkasa-app-port', content: validAppPort},
+                injectTo: 'head',
+              },
+            ],
+          };
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
