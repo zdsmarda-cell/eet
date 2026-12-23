@@ -35,6 +35,7 @@ import {
   type FieldErrors,
 } from '../lib/validation';
 import { CzechBankAccountFields } from './CzechBankAccountFields';
+import { PWAInstallButton } from './PWAInstallButton';
 
 type SettingsField =
   | 'stallName'
@@ -217,6 +218,9 @@ export function SettingsView({
           </button>
         </div>
       </section>
+
+      {/* Mobile PWA Install Card with Cash Register Icon Preview */}
+      <PWAInstallButton variant="card" />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* 1. EET Configuration + Environment Switch + Active Register */}

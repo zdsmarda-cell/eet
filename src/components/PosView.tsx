@@ -63,6 +63,7 @@ interface PosViewProps {
   catalogRevision: number;
   dataRevision: number;
   receiptFilters: ReceiptFilters;
+  requestedSubTab?: { tab: 'sale' | 'receipts'; nonce: number } | null;
   onReceiptFiltersChange: (next: ReceiptFilters) => void;
   onSelectRegister: (registerId: string) => Promise<void>;
   onSaleCompleted: (params: {
@@ -105,6 +106,7 @@ export function PosView({
   catalogRevision,
   dataRevision,
   receiptFilters,
+  requestedSubTab,
   onReceiptFiltersChange,
   onSelectRegister,
   onSaleCompleted,
@@ -131,6 +133,14 @@ export function PosView({
       // ignore
     }
   }, []);
+
+  useEffect(() => {
+    if (!requestedSubTab) return;
+    setSubTab(requestedSubTab.tab);
+    if (requestedSubTab.tab === 'receipts') {
+      setReceiptSearch('');
+    }
+  }, [requestedSubTab, setSubTab]);
 
   // Lazy-loaded categories + per-category paginated products
   const [categories, setCategories] = useState<CategorySummary[]>([]);
@@ -424,7 +434,11 @@ export function PosView({
 
   const openProductEntry = (product: ProductItem) => {
     setEntryProduct(product);
-    setEntryPriceStr(product.defaultPrice !== null ? String(product.defaultPrice) : '');
+    setEntryPriceStr(
+      product.defaultPrice !== null && product.defaultPrice >= 1
+        ? String(product.defaultPrice)
+        : ''
+    );
     setEntryQty(1);
     setEntryEet(customer.eetEnabled);
     setEntryPayment(paymentMethod);
@@ -452,13 +466,16 @@ export function PosView({
     return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
   }, [entryPriceStr]);
 
+  const isEntryPriceValid = parsedEntryPrice !== null && parsedEntryPrice >= 1;
+  const entryPriceTooLow = entryPriceStr.trim() !== '' && !isEntryPriceValid;
+
   const entryTotalAmount: number | null = useMemo(() => {
-    if (parsedEntryPrice === null) return null;
+    if (!isEntryPriceValid || parsedEntryPrice === null) return null;
     return Math.round(parsedEntryPrice * entryQty * 100) / 100;
-  }, [parsedEntryPrice, entryQty]);
+  }, [isEntryPriceValid, parsedEntryPrice, entryQty]);
 
   const entrySpaydPayload = useMemo(() => {
-    if (entryTotalAmount === null || entryTotalAmount <= 0 || !effectiveIban) {
+    if (entryTotalAmount === null || entryTotalAmount < 1 || !effectiveIban) {
       return null;
     }
     return buildSpaydPayload({
@@ -472,6 +489,7 @@ export function PosView({
 
   const buildEntryCartItem = (): CartItem | null => {
     if (!entryProduct) return null;
+    if (parsedEntryPrice === null || parsedEntryPrice < 1) return null;
     return {
       lineId: `ln-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       productId: entryProduct.id,
@@ -485,23 +503,28 @@ export function PosView({
 
   const handleAddEntryToCart = () => {
     const item = buildEntryCartItem();
-    if (!item) return;
+    if (!item) {
+      onToast('Zadejte hodnotu položky — každá položka musí mít alespoň 1 Kč.');
+      return;
+    }
     setCart((prev) => [...prev, item]);
-    setEetRequested(entryEet && parsedEntryPrice !== null);
+    setEetRequested(entryEet);
     setPaymentMethod(entryPayment);
     setPrintReceipt(entryPrintReceipt);
     setEntryProduct(null);
     onToast(
-      `Přidáno: ${item.quantity}× ${item.name} (${
-        item.unitPrice === null ? 'sumární bez ceny' : formatCzk(item.unitPrice * item.quantity)
-      })`
+      `Přidáno: ${item.quantity}× ${item.name} (${formatCzk((item.unitPrice ?? 0) * item.quantity)})`
     );
   };
 
   // Instant 1-tap sale directly from the product entry sheet
   const handleInstantSale = async () => {
     const item = buildEntryCartItem();
-    if (!item || submitting) return;
+    if (!item) {
+      onToast('Nelze uložit účtenku bez hodnoty — každá položka musí mít alespoň 1 Kč.');
+      return;
+    }
+    if (submitting) return;
     setSubmitting(true);
     try {
       const ok = await onSaleCompleted({
@@ -511,7 +534,7 @@ export function PosView({
           entryPayment === 'cash' && item.unitPrice !== null
             ? item.unitPrice * item.quantity
             : undefined,
-        eetRequested: entryEet && item.unitPrice !== null,
+        eetRequested: entryEet,
         registerId: customer.activeRegisterId,
         variableSymbol: draftVs ?? undefined,
         printReceipt: entryPrintReceipt,
@@ -535,14 +558,20 @@ export function PosView({
 
   const totalCount = useMemo(() => cart.reduce((s, i) => s + i.quantity, 0), [cart]);
 
-  const hasAnyPricedItem = useMemo(() => cart.some((i) => i.unitPrice !== null), [cart]);
+  const hasInvalidCartItem = useMemo(
+    () =>
+      cart.some(
+        (i) => i.unitPrice === null || !Number.isFinite(i.unitPrice) || i.unitPrice < 1
+      ),
+    [cart]
+  );
 
   const totalAmount: number | null = useMemo(() => {
-    if (!hasAnyPricedItem) return null;
+    if (cart.length === 0 || hasInvalidCartItem) return null;
     return (
       Math.round(cart.reduce((sum, i) => sum + (i.unitPrice ?? 0) * i.quantity, 0) * 100) / 100
     );
-  }, [cart, hasAnyPricedItem]);
+  }, [cart, hasInvalidCartItem]);
 
   const cashInvalidFormat =
     paymentMethod === 'cash' &&
@@ -565,7 +594,7 @@ export function PosView({
     parsedCash < totalAmount;
 
   const liveSpaydPayload = useMemo(() => {
-    if (totalAmount === null || totalAmount <= 0 || !effectiveIban) return null;
+    if (totalAmount === null || totalAmount < 1 || !effectiveIban) return null;
     return buildSpaydPayload({
       iban: effectiveIban,
       swift: effectiveBankSwift,
@@ -576,14 +605,18 @@ export function PosView({
   }, [totalAmount, effectiveIban, effectiveBankSwift, customer.stallName, draftVs]);
 
   const handleCheckoutCart = async () => {
-    if (cart.length === 0 || submitting || cashInsufficient) return;
+    if (cart.length === 0 || submitting || cashInsufficient || cashInvalidFormat) return;
+    if (hasInvalidCartItem || totalAmount === null || totalAmount < 1) {
+      onToast('Nelze uložit účtenku bez hodnoty — každá položka musí mít alespoň 1 Kč.');
+      return;
+    }
     setSubmitting(true);
     try {
       const ok = await onSaleCompleted({
         items: cart,
         paymentMethod,
-        cashReceived: paymentMethod === 'cash' && totalAmount !== null ? parsedCash : undefined,
-        eetRequested: eetRequested && totalAmount !== null,
+        cashReceived: paymentMethod === 'cash' ? parsedCash : undefined,
+        eetRequested,
         registerId: customer.activeRegisterId,
         variableSymbol: draftVs ?? undefined,
         printReceipt,
@@ -802,7 +835,7 @@ export function PosView({
               <div className="text-xs font-semibold text-slate-900">Evidovat do EET</div>
               <div className="text-[11px] text-slate-500">
                 {totalAmount === null
-                  ? 'Sumární záznam bez ceny se do EET neodesílá'
+                  ? 'Přidejte položku s cenou alespoň 1 Kč'
                   : customer.isVatPayer
                     ? 'Plátce DPH'
                     : 'Neplátce DPH'}
@@ -857,22 +890,39 @@ export function PosView({
           <Wifi className="h-4 w-4 shrink-0 text-teal-700" />
         </label>
 
+        {hasInvalidCartItem && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800"
+          >
+            Každá položka na účtence musí mít cenu alespoň 1 Kč.
+          </div>
+        )}
+
         <div className="flex items-baseline justify-between pt-0.5">
           <span className="text-sm font-medium text-slate-600">Celkem</span>
           <span className="font-mono text-xl font-bold text-slate-950 tabular-nums">
-            {totalAmount === null ? 'Sumární bez ceny' : formatCzk(totalAmount)}
+            {totalAmount === null ? '0 Kč' : formatCzk(totalAmount)}
           </span>
         </div>
 
         <button
           type="button"
-          disabled={cart.length === 0 || submitting || cashInsufficient || cashInvalidFormat}
+          disabled={
+            cart.length === 0 ||
+            submitting ||
+            hasInvalidCartItem ||
+            totalAmount === null ||
+            totalAmount < 1 ||
+            cashInsufficient ||
+            cashInvalidFormat
+          }
           onClick={handleCheckoutCart}
           className="flex min-h-[50px] w-full items-center justify-center rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:bg-slate-300 disabled:text-slate-500"
         >
           {submitting
             ? 'Ukládám na server…'
-            : eetRequested && totalAmount !== null
+            : eetRequested
               ? printReceipt
                 ? 'Uložit · EET + WiFi tisk'
                 : 'Uložit a odeslat EET'
@@ -1170,6 +1220,16 @@ export function PosView({
                                 <div className="mt-0.5 font-mono text-[11px] text-rose-700">
                                   → {r.stornoedByReceiptNumber}
                                 </div>
+                                {(r.stornoEetSentAt || r.stornoedAt) && (
+                                  <div className="mt-0.5 text-[10px] text-slate-600 tabular-nums">
+                                    {r.stornoEetSentAt
+                                      ? `EET storno: ${formatDateTimeCs(r.stornoEetSentAt)}`
+                                      : `Storno: ${formatDateTimeCs(r.stornoedAt)}${r.stornoEetStatus ? ` (${eetDeliveryStatusLabel(r.stornoEetStatus)})` : ''}`}
+                                  </div>
+                                )}
+                                <div className="mt-0.5 text-[10px] font-semibold text-teal-700">
+                                  2 EET záznamy (XML)
+                                </div>
                               </div>
                             ) : r.isStorno ? (
                               <div>
@@ -1337,6 +1397,14 @@ export function PosView({
                         {r.eetStatus === 'sent_delayed' && r.eetSentAt && (
                           <div className="mt-0.5 text-[11px] font-medium text-indigo-800 tabular-nums">
                             Offline {formatDateTimeCs(r.eetGeneratedOfflineAt ?? r.createdAt)} → Doposláno do EET {formatDateTimeCs(r.eetSentAt)}
+                          </div>
+                        )}
+                        {r.stornoedByReceiptNumber && (r.stornoEetSentAt || r.stornoedAt) && (
+                          <div className="mt-0.5 text-[11px] font-medium text-rose-800 tabular-nums">
+                            {r.stornoEetSentAt
+                              ? `EET storno (${r.stornoedByReceiptNumber}): ${formatDateTimeCs(r.stornoEetSentAt)}`
+                              : `Storno (${r.stornoedByReceiptNumber}): ${formatDateTimeCs(r.stornoedAt)}`}
+                            {' · 2 EET záznamy'}
                           </div>
                         )}
                       </button>
@@ -1675,13 +1743,25 @@ export function PosView({
             <div className="space-y-3 p-4">
               {/* Price readout + Quantity stepper */}
               <div className="flex items-center gap-2">
-                <div className="flex-1 rounded-xl border border-slate-200 bg-[#f4f5f7] px-3.5 py-2.5 text-right">
-                  <div className="text-[11px] text-slate-500">
-                    {parsedEntryPrice === null
-                      ? 'Prázdná cena = sumární záznam'
-                      : entryQty > 1
-                        ? `${entryQty} × ${parsedEntryPrice} Kč = ${formatCzk(parsedEntryPrice * entryQty)}`
-                        : 'Koncová cena (volitelná)'}
+                <div
+                  className={`flex-1 rounded-xl border px-3.5 py-2.5 text-right ${
+                    entryPriceTooLow
+                      ? 'border-rose-300 bg-rose-50'
+                      : 'border-slate-200 bg-[#f4f5f7]'
+                  }`}
+                >
+                  <div
+                    className={`text-[11px] ${
+                      entryPriceTooLow ? 'font-semibold text-rose-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {entryPriceTooLow
+                      ? 'Cena položky musí být alespoň 1 Kč'
+                      : !isEntryPriceValid
+                        ? 'Zadejte cenu položky (min. 1 Kč)'
+                        : entryQty > 1
+                          ? `${entryQty} × ${parsedEntryPrice} Kč = ${formatCzk((parsedEntryPrice ?? 0) * entryQty)}`
+                          : 'Cena za kus (min. 1 Kč)'}
                   </div>
                   <div className="font-mono text-2xl font-bold text-slate-950 tabular-nums">
                     {entryPriceStr ? `${entryPriceStr} Kč` : '— Kč'}
@@ -1724,7 +1804,7 @@ export function PosView({
               </div>
 
               {/* Payment selector: ONLY QR Platba (first) and Hotově */}
-              {parsedEntryPrice !== null && (
+              {isEntryPriceValid && (
                 <div className="space-y-2">
                   <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
                     {(
@@ -1749,7 +1829,7 @@ export function PosView({
                     ))}
                   </div>
 
-                  {entryPayment === 'qr' && entryTotalAmount !== null && entryTotalAmount > 0 && (
+                  {entryPayment === 'qr' && entryTotalAmount !== null && entryTotalAmount >= 1 && (
                     entrySpaydPayload ? (
                       <button
                         type="button"
@@ -1787,10 +1867,10 @@ export function PosView({
                 <div className="flex gap-1">
                   <button
                     type="button"
-                    disabled={parsedEntryPrice === null || !customer.eetEnabled}
+                    disabled={!isEntryPriceValid || !customer.eetEnabled}
                     onClick={() => setEntryEet(true)}
                     className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold transition-colors disabled:opacity-40 ${
-                      entryEet && parsedEntryPrice !== null
+                      entryEet && isEntryPriceValid
                         ? 'bg-teal-700 text-white'
                         : 'border border-slate-200 bg-white text-slate-700'
                     }`}
@@ -1801,7 +1881,7 @@ export function PosView({
                     type="button"
                     onClick={() => setEntryEet(false)}
                     className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold transition-colors ${
-                      !entryEet || parsedEntryPrice === null
+                      !entryEet || !isEntryPriceValid
                         ? 'bg-slate-900 text-white'
                         : 'border border-slate-200 bg-white text-slate-700'
                     }`}
@@ -1831,23 +1911,22 @@ export function PosView({
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
+                  disabled={!isEntryPriceValid}
                   onClick={handleAddEntryToCart}
-                  className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
                 >
                   + Do košíku
                 </button>
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || !isEntryPriceValid}
                   onClick={handleInstantSale}
-                  className="min-h-[48px] rounded-xl bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                  className="min-h-[48px] rounded-xl bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
                 >
                   {submitting
                     ? 'Ukládám…'
-                    : parsedEntryPrice === null
-                      ? entryPrintReceipt
-                        ? 'Uložit + tisk'
-                        : 'Uložit sumárně'
+                    : !isEntryPriceValid
+                      ? 'Zadejte cenu (≥ 1 Kč)'
                       : entryEet
                         ? entryPrintReceipt
                           ? 'Uložit · EET + tisk'

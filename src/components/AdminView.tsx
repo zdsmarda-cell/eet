@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Ban,
   Building2,
+  CalendarDays,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -62,6 +63,7 @@ import {
 } from '../lib/validation';
 import { CzechBankAccountFields } from './CzechBankAccountFields';
 import { EetCommunicationsSection } from './EetCommunicationsSection';
+import { RevenueCalendarSection } from './RevenueCalendarSection';
 import {
   countActiveReceiptFilters,
   describeActiveReceiptFilters,
@@ -103,10 +105,11 @@ interface AdminViewProps {
   ) => Promise<void>;
   onRegistersChanged: () => Promise<void>;
   onDataChanged: () => void;
+  onOpenReceiptsForDate: (date: string) => void;
   onToast: (msg: string) => void;
 }
 
-type AdminSection = 'sales' | 'eet_log' | 'registers' | 'company';
+type AdminSection = 'sales' | 'revenue_calendar' | 'eet_log' | 'registers' | 'company';
 type CompanyField = 'stallName' | 'ico' | 'eetCustomUrl';
 type RegisterField =
   | 'name'
@@ -155,6 +158,7 @@ export function AdminView({
   onSaveCustomer,
   onRegistersChanged,
   onDataChanged,
+  onOpenReceiptsForDate,
   onToast,
 }: AdminViewProps) {
   const [section, setSectionState] = useState<AdminSection>(() => {
@@ -162,6 +166,7 @@ export function AdminView({
       const saved = window.sessionStorage.getItem('trhkasa_admin_section_v1');
       if (
         saved === 'sales' ||
+        saved === 'revenue_calendar' ||
         saved === 'eet_log' ||
         saved === 'registers' ||
         saved === 'company'
@@ -720,6 +725,12 @@ export function AdminView({
             [
               { id: 'sales', label: 'Tržby & Excel', Icon: FileSpreadsheet, badge: 0 },
               {
+                id: 'revenue_calendar',
+                label: 'Tržby (měsíce / dny)',
+                Icon: CalendarDays,
+                badge: 0,
+              },
+              {
                 id: 'eet_log',
                 label: 'Komunikace s EET',
                 Icon: Activity,
@@ -762,6 +773,15 @@ export function AdminView({
           })}
         </div>
       </section>
+
+      {/* ==================== SECTION 1A: REVENUE BY MONTHS & DAYS ==================== */}
+      {section === 'revenue_calendar' && (
+        <RevenueCalendarSection
+          dataRevision={dataRevision}
+          onOpenReceiptsForDate={onOpenReceiptsForDate}
+          onToast={onToast}
+        />
+      )}
 
       {/* ==================== SECTION 1B: EET COMMUNICATIONS LOG ==================== */}
       {section === 'eet_log' && (
@@ -1215,6 +1235,16 @@ export function AdminView({
                                                 Vyřazeno po 48 h (neodesláno)
                                               </span>
                                             )}
+                                            {item.stornoedByReceiptNumber &&
+                                              (item.stornoEetSentAt || item.stornoedAt) && (
+                                                <span className="font-medium text-rose-800">
+                                                  ·{' '}
+                                                  {item.stornoEetSentAt
+                                                    ? `EET storno ${formatDateTimeCs(item.stornoEetSentAt)}`
+                                                    : `Storno ${formatDateTimeCs(item.stornoedAt)}`}
+                                                  {' (2 EET záznamy)'}
+                                                </span>
+                                              )}
                                             {item.printedAt ? (
                                               <span className="font-medium text-teal-700">
                                                 · Vytištěno

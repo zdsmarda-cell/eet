@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="112" fill="#0f766e" />
+  <!-- Top customer display -->
+  <rect x="266" y="100" width="112" height="54" rx="12" fill="#ffffff" />
+  <rect x="278" y="112" width="88" height="30" rx="6" fill="#0f766e" />
+  <rect x="316" y="128" width="10" height="10" rx="2" fill="#99f6e4" />
+  <rect x="331" y="122" width="10" height="16" rx="2" fill="#99f6e4" />
+  <rect x="346" y="116" width="10" height="22" rx="2" fill="#99f6e4" />
+  <rect x="311" y="150" width="22" height="24" fill="#ffffff" />
+  <!-- Receipt paper -->
+  <path d="M174 220V136l12 9 12-9 12 9 12-9 12 9 12-9v84z" fill="#ccfbf1" />
+  <!-- Register main body -->
+  <path d="M150 170h212c14 0 26 10 29 24l18 118c1 8-5 14-13 14H116c-8 0-14-6-13-14l18-118c3-14 15-24 29-24z" fill="#ffffff" />
+  <!-- Receipt slot cutout -->
+  <rect x="158" y="214" width="104" height="14" rx="4" fill="#0f766e" />
+  <!-- Re-draw receipt emerging from slot -->
+  <path d="M174 220V136l12 9 12-9 12 9 12-9 12 9 12-9v84z" fill="#ccfbf1" />
+  <!-- Operator display -->
+  <rect x="276" y="192" width="90" height="36" rx="7" fill="#0f766e" />
+  <rect x="316" y="210" width="10" height="12" rx="2" fill="#99f6e4" />
+  <rect x="331" y="204" width="10" height="18" rx="2" fill="#99f6e4" />
+  <rect x="346" y="198" width="10" height="24" rx="2" fill="#99f6e4" />
+  <!-- Keypad 3x3 -->
+  <g fill="#0f766e">
+    <rect x="276" y="242" width="24" height="16" rx="4" />
+    <rect x="309" y="242" width="24" height="16" rx="4" />
+    <rect x="342" y="242" width="24" height="16" rx="4" />
+    <rect x="276" y="266" width="24" height="16" rx="4" />
+    <rect x="309" y="266" width="24" height="16" rx="4" />
+    <rect x="342" y="266" width="24" height="16" rx="4" />
+    <rect x="276" y="290" width="24" height="16" rx="4" />
+    <rect x="309" y="290" width="24" height="16" rx="4" />
+    <rect x="342" y="290" width="24" height="16" rx="4" />
+  </g>
+  <!-- Cash drawer -->
+  <rect x="96" y="338" width="320" height="84" rx="18" fill="#ffffff" />
+  <rect x="112" y="352" width="288" height="56" rx="10" fill="none" stroke="#0f766e" stroke-width="8" />
+  <rect x="236" y="372" width="40" height="16" rx="8" fill="#0f766e" />
+</svg>

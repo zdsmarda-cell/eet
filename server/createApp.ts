@@ -1183,15 +1183,20 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
           res.status(400).json({ error: 'Každá položka musí mít název a platnou sazbu DPH.' });
           return;
         }
-        let unitPrice: number | null = null;
-        if (raw?.unitPrice !== null && raw?.unitPrice !== undefined && raw?.unitPrice !== '') {
-          const p = Number(raw.unitPrice);
-          if (!Number.isFinite(p) || p < 0) {
-            res.status(400).json({ error: 'Neplatná cena položky.' });
-            return;
-          }
-          unitPrice = Math.round(p * 100) / 100;
+        if (raw?.unitPrice === null || raw?.unitPrice === undefined || raw?.unitPrice === '') {
+          res
+            .status(400)
+            .json({ error: 'Nelze uložit účtenku bez hodnoty — každá položka musí mít alespoň 1 Kč.' });
+          return;
         }
+        const p = Number(raw.unitPrice);
+        if (!Number.isFinite(p) || p < 1) {
+          res
+            .status(400)
+            .json({ error: 'Každá položka na účtence musí mít cenu alespoň 1 Kč.' });
+          return;
+        }
+        const unitPrice = Math.round(p * 100) / 100;
 
         items.push({
           lineId:
@@ -1206,16 +1211,21 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         });
       }
 
-      const hasAnyPrice = items.some((i) => i.unitPrice !== null);
-      const isSummaryOnly = !hasAnyPrice;
-      const totalAmount = isSummaryOnly
-        ? null
-        : Math.round(
-            items.reduce((sum, i) => sum + (i.unitPrice ?? 0) * i.quantity, 0) * 100
-          ) / 100;
+      const isSummaryOnly = false;
+      const totalAmount =
+        Math.round(
+          items.reduce((sum, i) => sum + (i.unitPrice ?? 0) * i.quantity, 0) * 100
+        ) / 100;
+
+      if (!Number.isFinite(totalAmount) || totalAmount < 1) {
+        res
+          .status(400)
+          .json({ error: 'Celková hodnota účtenky musí být alespoň 1 Kč.' });
+        return;
+      }
 
       const paymentMethod = parsePaymentMethod(req.body?.paymentMethod);
-      const eetRequested = Boolean(req.body?.eetRequested) && !isSummaryOnly;
+      const eetRequested = Boolean(req.body?.eetRequested);
       const requestedRegId =
         typeof req.body?.registerId === 'string' ? req.body.registerId : customer.activeRegisterId;
       const register = await store.getRegisterForSale(customer.id, requestedRegId);
@@ -1353,6 +1363,19 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
   );
 
   app.get(
+    '/api/admin/revenue-calendar',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const rawYear = typeof req.query.year === 'string' ? Number(req.query.year) : undefined;
+      const year =
+        rawYear !== undefined && Number.isInteger(rawYear) && rawYear >= 2000 && rawYear <= 2100
+          ? rawYear
+          : undefined;
+      res.json(await store.getRevenueCalendar(req.customerId!, year));
+    })
+  );
+
+  app.get(
     '/api/receipts',
     requireAuth,
     asyncRoute(async (req, res) => {
@@ -1426,20 +1449,41 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       const rawType = typeof req.query.type === 'string' ? req.query.type.toLowerCase() : 'xml';
       const type: 'xml' | 'json' | 'response' =
         rawType === 'json' ? 'json' : rawType === 'response' ? 'response' : 'xml';
+      const wantStornoRecord = req.query.record === 'storno';
+      if (wantStornoRecord && !receipt.linkedStorno) {
+        res.status(404).json({ error: 'Pro tuto účtenku není evidován žádný EET záznam storna.' });
+        return;
+      }
+
+      const targetEet = wantStornoRecord ? receipt.linkedStorno!.eet : receipt.eet;
+      const targetNumber = wantStornoRecord
+        ? receipt.linkedStorno!.receiptNumber
+        : receipt.receiptNumber;
+      const targetCreatedAt = wantStornoRecord
+        ? receipt.linkedStorno!.createdAt
+        : receipt.createdAt;
+      const targetTotalAmount = wantStornoRecord
+        ? receipt.linkedStorno!.totalAmount
+        : receipt.totalAmount;
+      const targetIdProvoz = wantStornoRecord ? receipt.linkedStorno!.idProvoz : receipt.idProvoz;
+      const targetIdPokl = wantStornoRecord ? receipt.linkedStorno!.idPokl : receipt.idPokl;
 
       const safeNumber = receipt.receiptNumber.replace(/[^A-Za-z0-9_-]/g, '_') || receipt.id;
+      const safeStornoNumber = wantStornoRecord
+        ? `-storno-${receipt.linkedStorno!.receiptNumber.replace(/[^A-Za-z0-9_-]/g, '_')}`
+        : '';
 
       if (type === 'json') {
         const body =
-          receipt.eet.jsonPayload ??
+          targetEet.jsonPayload ??
           JSON.stringify(
             {
-              receiptNumber: receipt.receiptNumber,
-              environment: receipt.eet.environment,
-              status: receipt.eet.status,
-              fik: receipt.eet.fik,
-              bkp: receipt.eet.bkp,
-              structuredData: receipt.eet.structuredData,
+              receiptNumber: targetNumber,
+              environment: targetEet.environment,
+              status: targetEet.status,
+              fik: targetEet.fik,
+              bkp: targetEet.bkp,
+              structuredData: targetEet.structuredData,
             },
             null,
             2
@@ -1447,46 +1491,45 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="eet-${safeNumber}-payload.json"`
+          `attachment; filename="eet-${safeNumber}${safeStornoNumber}-payload.json"`
         );
         res.send(body);
         return;
       }
 
       if (type === 'response') {
-        if (!receipt.eet.responseXml) {
-          res.status(404).json({ error: 'Pro tuto účtenku není uložena XML odpověď EET.' });
+        if (!targetEet.responseXml) {
+          res.status(404).json({ error: 'Pro tento EET záznam není uložena XML odpověď EET.' });
           return;
         }
         res.setHeader('Content-Type', 'application/xml; charset=utf-8');
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="eet-${safeNumber}-response.xml"`
+          `attachment; filename="eet-${safeNumber}${safeStornoNumber}-response.xml"`
         );
-        res.send(receipt.eet.responseXml);
+        res.send(targetEet.responseXml);
         return;
       }
 
-      const sd = receipt.eet.structuredData;
+      const sd = targetEet.structuredData;
       const xmlBody =
-        receipt.eet.xmlPayload ??
+        targetEet.xmlPayload ??
         [
           '<?xml version="1.0" encoding="UTF-8"?>',
-          `<!-- Rekonstruovaný náhled EET v4.1 pro doklad ${receipt.receiptNumber} -->`,
+          `<!-- Rekonstruovaný náhled EET v4.1 pro doklad ${targetNumber} -->`,
           '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:eet="http://fs.gov.cz/eet/schema/v4">',
           '  <soapenv:Body>',
           '    <eet:Trzba>',
-          `      <eet:Hlavicka dat_odesl="${sd?.datTrzby ?? receipt.createdAt}" prvni_zaslani="${sd?.prvniZaslani === false ? 'false' : 'true'}" overeni="false"/>`,
-          `      <eet:Data eic_popl="${sd?.dicPopl ?? ''}" id_jednotky="${sd?.idProvoz ?? receipt.idProvoz}" id_pokl="${sd?.idPokl ?? receipt.idPokl}" porad_cis="${sd?.poradCis ?? receipt.receiptNumber}" dat_trzby="${sd?.datTrzby ?? receipt.createdAt}" celk_trzba="${sd?.celkTrzba ?? (receipt.totalAmount !== null ? receipt.totalAmount.toFixed(2) : '0.00')}"/>`,
+          `      <eet:Hlavicka dat_odesl="${sd?.datTrzby ?? targetCreatedAt}" prvni_zaslani="${sd?.prvniZaslani === false ? 'false' : 'true'}" overeni="false"/>`,
+          `      <eet:Data eic_popl="${sd?.dicPopl ?? ''}" id_jednotky="${sd?.idProvoz ?? targetIdProvoz}" id_pokl="${sd?.idPokl ?? targetIdPokl}" porad_cis="${sd?.poradCis ?? targetNumber}" dat_trzby="${sd?.datTrzby ?? targetCreatedAt}" celk_trzba="${sd?.celkTrzba ?? (targetTotalAmount !== null ? targetTotalAmount.toFixed(2) : '0.00')}"/>`,
           '    </eet:Trzba>',
           '  </soapenv:Body>',
           '</soapenv:Envelope>',
         ].join('\n');
-
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="eet-${safeNumber}-request.xml"`
+        `attachment; filename="eet-${safeNumber}${safeStornoNumber}-request.xml"`
       );
       res.send(xmlBody);
     })

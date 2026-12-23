@@ -16,6 +16,7 @@ import type {
   ReceiptFilters,
   ReceiptListItem,
   RegisterItem,
+  RevenueCalendarResponse,
   UserRole,
   VatRate,
 } from '../types';
@@ -832,6 +833,15 @@ class ApiClient {
     const qs = new URLSearchParams({ month });
     this.appendReceiptFilterParams(qs, filters);
     return this.request(`/api/admin/days?${qs}`);
+  }
+
+  async getRevenueCalendar(year?: number): Promise<RevenueCalendarResponse> {
+    const qs = new URLSearchParams();
+    if (year !== undefined) qs.set('year', String(year));
+    const query = qs.toString();
+    return this.request<RevenueCalendarResponse>(
+      `/api/admin/revenue-calendar${query ? `?${query}` : ''}`
+    );
   }
 
   async getDayReceiptsPage(params: {

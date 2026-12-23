@@ -9,6 +9,7 @@ import {
   validatePassword,
   type FieldErrors,
 } from '../lib/validation';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthViewProps {
   onAuthenticated: (session: AuthSession) => void;
@@ -71,7 +72,13 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
   return (
     <div className="flex min-h-screen flex-col justify-center bg-[#f4f5f7] px-4 py-8">
       <div className="mx-auto w-full max-w-md space-y-6">
-        <div className="text-center">
+        <div className="flex flex-col items-center text-center">
+          <img
+            src="/pwa-192x192.png"
+            alt="Ikona pokladny TrhKasa"
+            referrerPolicy="no-referrer"
+            className="mb-3 h-14 w-14 rounded-2xl shadow-sm"
+          />
           <div className="font-display text-2xl font-extrabold tracking-tight text-slate-950">
             TrhKasa
           </div>
@@ -166,6 +173,10 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
               {loading ? 'Ověřuji…' : 'Přihlásit se do pokladny'}
             </button>
           </form>
+        </div>
+
+        <div className="flex justify-center">
+          <PWAInstallButton variant="compact" />
         </div>
       </div>
     </div>

@@ -36,6 +36,7 @@ import { CatalogView } from './components/CatalogView';
 import { SettingsView } from './components/SettingsView';
 import { ThermalReceiptView } from './components/ThermalReceiptView';
 import { PrinterModal } from './components/PrinterModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { createDefaultReceiptFilters } from './components/ReceiptFiltersPanel';
 
 const ACTIVE_TAB_KEY = 'trhkasa_active_tab_v1';
@@ -75,6 +76,10 @@ export default function App() {
   const [receiptFilters, setReceiptFilters] = useState<ReceiptFilters>(() =>
     createDefaultReceiptFilters()
   );
+  const [posSubTabRequest, setPosSubTabRequest] = useState<{
+    tab: 'sale' | 'receipts';
+    nonce: number;
+  } | null>(null);
 
   const [selectedReceipt, setSelectedReceipt] = useState<ReceiptDetail | null>(null);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
@@ -409,10 +414,16 @@ export default function App() {
   );
 
   const handleResendEet = useCallback(
-    async (receipt: ReceiptDetail) => {
+    async (receipt: ReceiptDetail, targetReceiptId?: string) => {
       try {
-        const updated = await apiClient.resendEet(receipt.id);
-        setSelectedReceipt(updated);
+        const idToResend = targetReceiptId ?? receipt.id;
+        const updated = await apiClient.resendEet(idToResend);
+        if (targetReceiptId && targetReceiptId !== receipt.id) {
+          const refreshedParent = await apiClient.getReceiptDetail(receipt.id);
+          setSelectedReceipt(refreshedParent);
+        } else {
+          setSelectedReceipt(updated);
+        }
         setDataRevision((r) => r + 1);
         if (updated.eet.status === 'sent_delayed' || updated.eet.status === 'sent_immediate') {
           showToast(`Doklad ${updated.receiptNumber} úspěšně doposlán do EET.`);
@@ -485,6 +496,28 @@ export default function App() {
     [customer, showToast]
   );
 
+  const handleOpenReceiptsForDate = useCallback(
+    (date: string) => {
+      setReceiptFilters({
+        paymentMethod: 'all',
+        eetEnvironment: 'all',
+        eetStatus: 'all',
+        printed: 'all',
+        storno: 'all',
+        dateFrom: date,
+        dateTo: date,
+      });
+      try {
+        window.sessionStorage.setItem('trhkasa_pos_subtab_v1', 'receipts');
+      } catch {
+        // ignore
+      }
+      setPosSubTabRequest({ tab: 'receipts', nonce: Date.now() });
+      setActiveTab('pos');
+    },
+    [setActiveTab]
+  );
+
   // 0. Session restore spinner on page reload
   if (restoringSession) {
     return (
@@ -529,14 +562,17 @@ export default function App() {
               Administrátorský přehled · {customer.email}
             </span>
 
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <LogOut className="h-3.5 w-3.5 shrink-0" />
-              <span>Odhlásit se</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <PWAInstallButton variant="compact" />
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                <LogOut className="h-3.5 w-3.5 shrink-0" />
+                <span>Odhlásit se</span>
+              </button>
+            </div>
           </div>
         </header>
 
@@ -635,8 +671,9 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: 1 primary action (WiFi printer) */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: PWA Install (when eligible) + WiFi printer action */}
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="compact" />
             <button
               type="button"
               onClick={() => setPrinterModalOpen(true)}
@@ -670,6 +707,7 @@ export default function App() {
             catalogRevision={catalogRevision}
             dataRevision={dataRevision}
             receiptFilters={receiptFilters}
+            requestedSubTab={posSubTabRequest}
             onReceiptFiltersChange={setReceiptFilters}
             onSelectRegister={handleSelectRegister}
             onSaleCompleted={handleSaleCompleted}
@@ -697,6 +735,7 @@ export default function App() {
             onSaveCustomer={handleSaveSettings}
             onRegistersChanged={loadRegisters}
             onDataChanged={() => setDataRevision((r) => r + 1)}
+            onOpenReceiptsForDate={handleOpenReceiptsForDate}
             onToast={showToast}
           />
         )}

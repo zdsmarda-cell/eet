@@ -179,9 +179,23 @@ export interface ReceiptListItem {
   isStorno: boolean;
   stornoOfReceiptNumber?: string;
   stornoedByReceiptNumber?: string;
+  stornoedAt?: string;
+  stornoEetStatus?: EetDeliveryStatus;
+  stornoEetSentAt?: string;
   itemsCount: number;
   itemsPreview: string;
   printedAt?: string;
+}
+
+/** Paired storno EET record attached to an original receipt that was stornoed (2nd EET record) */
+export interface LinkedStornoEetInfo {
+  id: string;
+  receiptNumber: string;
+  createdAt: string;
+  totalAmount: number | null;
+  idProvoz: string;
+  idPokl: string;
+  eet: EetRecord;
 }
 
 /** Full receipt fetched lazily only when user opens a receipt */
@@ -208,6 +222,7 @@ export interface ReceiptDetail {
   isStorno: boolean;
   stornoOfReceiptNumber?: string;
   stornoedByReceiptNumber?: string;
+  linkedStorno?: LinkedStornoEetInfo;
   qrPayload: string;
   spaydPayload?: string;
   printedAt?: string;
@@ -227,6 +242,45 @@ export interface DaySummary {
   eetExpiredCount: number;
   nonEetCount: number;
   summaryOnlyCount: number;
+}
+
+export interface RevenueCalendarDay {
+  date: string; // YYYY-MM-DD
+  receiptCount: number;
+  stornoCount: number;
+  cashAmount: number;
+  qrAmount: number;
+  cardAmount: number;
+  eetSentAmount: number;
+  totalNetAmount: number;
+}
+
+export interface RevenueCalendarMonth {
+  month: string; // YYYY-MM
+  monthNumber: number; // 1..12
+  receiptCount: number;
+  stornoCount: number;
+  cashAmount: number;
+  qrAmount: number;
+  cardAmount: number;
+  eetSentAmount: number;
+  totalNetAmount: number;
+  days: RevenueCalendarDay[];
+}
+
+export interface RevenueCalendarResponse {
+  year: number;
+  availableYears: number[];
+  totals: {
+    receiptCount: number;
+    stornoCount: number;
+    cashAmount: number;
+    qrAmount: number;
+    cardAmount: number;
+    eetSentAmount: number;
+    totalNetAmount: number;
+  };
+  months: RevenueCalendarMonth[];
 }
 
 export interface AuthSession {

@@ -12,6 +12,7 @@ import type {
   ReceiptFilters,
   ReceiptListItem,
   RegisterItem,
+  RevenueCalendarResponse,
   UserRole,
   VatRate,
 } from '../src/types.ts';
@@ -155,6 +156,7 @@ export interface DataStore {
     month: string,
     filters?: Partial<ReceiptFilters>
   ): Promise<{ days: DaySummary[]; pendingEetTotal: number }>;
+  getRevenueCalendar(customerId: string, year?: number): Promise<RevenueCalendarResponse>;
   listReceiptsByDate(params: {
     customerId: string;
     date: string;
@@ -247,6 +249,7 @@ const localJsonStore: DataStore = {
   listAvailableMonths: async (customerId) => localRepo.listAvailableMonths(customerId),
   listDaySummaries: async (customerId, month, filters) =>
     localRepo.listDaySummaries(customerId, month, filters),
+  getRevenueCalendar: async (customerId, year) => localRepo.getRevenueCalendar(customerId, year),
   listReceiptsByDate: async (params) => localRepo.listReceiptsByDate(params),
   listRecentReceipts: async (params) => localRepo.listRecentReceipts(params),
   listPendingEetReceipts: async (customerId) => localRepo.listPendingEetReceipts(customerId),

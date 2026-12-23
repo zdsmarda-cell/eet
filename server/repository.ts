@@ -17,6 +17,9 @@ import type {
   ReceiptFilters,
   ReceiptListItem,
   RegisterItem,
+  RevenueCalendarDay,
+  RevenueCalendarMonth,
+  RevenueCalendarResponse,
   UserRole,
   VatRate,
 } from '../src/types.ts';
@@ -877,12 +880,40 @@ class ServerRepository {
     return updated;
   }
 
+  private findLinkedStornoReceipt(
+    customerId: string,
+    receipt: StoredReceipt
+  ): StoredReceipt | undefined {
+    if (!receipt.stornoedByReceiptNumber) return undefined;
+    return this.state.receipts.find(
+      (r) =>
+        r.customerId === customerId &&
+        (r.receiptNumber === receipt.stornoedByReceiptNumber ||
+          (r.isStorno && r.stornoOfReceiptNumber === receipt.receiptNumber))
+    );
+  }
+
   getReceiptDetail(customerId: string, receiptId: string): ReceiptDetail | null {
     const found = this.state.receipts.find(
       (r) => r.id === receiptId && r.customerId === customerId
     );
     if (!found) return null;
     const { customerId: _cid, ...detail } = found;
+    const stornoDoc = this.findLinkedStornoReceipt(customerId, found);
+    if (stornoDoc) {
+      return {
+        ...detail,
+        linkedStorno: {
+          id: stornoDoc.id,
+          receiptNumber: stornoDoc.receiptNumber,
+          createdAt: stornoDoc.createdAt,
+          totalAmount: stornoDoc.totalAmount,
+          idProvoz: stornoDoc.idProvoz,
+          idPokl: stornoDoc.idPokl,
+          eet: stornoDoc.eet,
+        },
+      };
+    }
     return detail;
   }
 
@@ -1004,6 +1035,138 @@ class ServerRepository {
     return { days, pendingEetTotal };
   }
 
+  getRevenueCalendar(customerId: string, requestedYear?: number): RevenueCalendarResponse {
+    const currentYear = new Date().getFullYear();
+    const year =
+      typeof requestedYear === 'number' &&
+      Number.isInteger(requestedYear) &&
+      requestedYear >= 2000 &&
+      requestedYear <= 2100
+        ? requestedYear
+        : currentYear;
+    const yearPrefix = `${year}-`;
+
+    const yearsSet = new Set<number>([currentYear]);
+    const dayMap = new Map<string, RevenueCalendarDay>();
+
+    for (const r of this.state.receipts) {
+      if (r.customerId !== customerId) continue;
+
+      // Include ONLY production EET or non-EET receipts; exclude playground/test EET
+      const hasEet = Boolean(r.eet?.requested) && r.eet?.status !== 'not_registered';
+      const isTestEet = hasEet && r.eet?.environment !== 'production';
+      if (isTestEet) continue;
+
+      const receiptYear = Number(r.saleDate.slice(0, 4));
+      if (Number.isInteger(receiptYear) && receiptYear >= 2000 && receiptYear <= 2100) {
+        yearsSet.add(receiptYear);
+      }
+
+      if (!r.saleDate.startsWith(yearPrefix)) continue;
+
+      let day = dayMap.get(r.saleDate);
+      if (!day) {
+        day = {
+          date: r.saleDate,
+          receiptCount: 0,
+          stornoCount: 0,
+          cashAmount: 0,
+          qrAmount: 0,
+          cardAmount: 0,
+          eetSentAmount: 0,
+          totalNetAmount: 0,
+        };
+        dayMap.set(r.saleDate, day);
+      }
+
+      day.receiptCount += 1;
+      if (r.isStorno) day.stornoCount += 1;
+
+      if (!r.isSummaryOnly && r.totalAmount !== null) {
+        const amt = r.totalAmount;
+        day.totalNetAmount = Math.round((day.totalNetAmount + amt) * 100) / 100;
+        if (r.paymentMethod === 'cash') {
+          day.cashAmount = Math.round((day.cashAmount + amt) * 100) / 100;
+        } else if (r.paymentMethod === 'qr') {
+          day.qrAmount = Math.round((day.qrAmount + amt) * 100) / 100;
+        } else if (r.paymentMethod === 'card') {
+          day.cardAmount = Math.round((day.cardAmount + amt) * 100) / 100;
+        }
+
+        if (
+          hasEet &&
+          r.eet.environment === 'production' &&
+          (r.eet.status === 'sent_immediate' || r.eet.status === 'sent_delayed')
+        ) {
+          day.eetSentAmount = Math.round((day.eetSentAmount + amt) * 100) / 100;
+        }
+      }
+    }
+
+    const monthMap = new Map<string, RevenueCalendarMonth>();
+    const sortedDays = Array.from(dayMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+
+    const totals = {
+      receiptCount: 0,
+      stornoCount: 0,
+      cashAmount: 0,
+      qrAmount: 0,
+      cardAmount: 0,
+      eetSentAmount: 0,
+      totalNetAmount: 0,
+    };
+
+    for (const day of sortedDays) {
+      const monthKey = day.date.slice(0, 7);
+      const monthNumber = Number(day.date.slice(5, 7));
+      let monthEntry = monthMap.get(monthKey);
+      if (!monthEntry) {
+        monthEntry = {
+          month: monthKey,
+          monthNumber,
+          receiptCount: 0,
+          stornoCount: 0,
+          cashAmount: 0,
+          qrAmount: 0,
+          cardAmount: 0,
+          eetSentAmount: 0,
+          totalNetAmount: 0,
+          days: [],
+        };
+        monthMap.set(monthKey, monthEntry);
+      }
+
+      monthEntry.days.push(day);
+      monthEntry.receiptCount += day.receiptCount;
+      monthEntry.stornoCount += day.stornoCount;
+      monthEntry.cashAmount = Math.round((monthEntry.cashAmount + day.cashAmount) * 100) / 100;
+      monthEntry.qrAmount = Math.round((monthEntry.qrAmount + day.qrAmount) * 100) / 100;
+      monthEntry.cardAmount = Math.round((monthEntry.cardAmount + day.cardAmount) * 100) / 100;
+      monthEntry.eetSentAmount =
+        Math.round((monthEntry.eetSentAmount + day.eetSentAmount) * 100) / 100;
+      monthEntry.totalNetAmount =
+        Math.round((monthEntry.totalNetAmount + day.totalNetAmount) * 100) / 100;
+
+      totals.receiptCount += day.receiptCount;
+      totals.stornoCount += day.stornoCount;
+      totals.cashAmount = Math.round((totals.cashAmount + day.cashAmount) * 100) / 100;
+      totals.qrAmount = Math.round((totals.qrAmount + day.qrAmount) * 100) / 100;
+      totals.cardAmount = Math.round((totals.cardAmount + day.cardAmount) * 100) / 100;
+      totals.eetSentAmount = Math.round((totals.eetSentAmount + day.eetSentAmount) * 100) / 100;
+      totals.totalNetAmount = Math.round((totals.totalNetAmount + day.totalNetAmount) * 100) / 100;
+    }
+
+    const months = Array.from(monthMap.values()).sort((a, b) => a.monthNumber - b.monthNumber);
+    const availableYears = Array.from(yearsSet).sort((a, b) => b - a);
+
+    return {
+      year,
+      availableYears,
+      totals,
+      months,
+    };
+  }
+
   listReceiptsByDate(params: {
     customerId: string;
     date: string;
@@ -1024,29 +1187,35 @@ class ServerRepository {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
     const slice = matching.slice(params.offset, params.offset + params.limit).map(
-      (r): ReceiptListItem => ({
-        id: r.id,
-        receiptNumber: r.receiptNumber,
-        variableSymbol: r.variableSymbol,
-        createdAt: r.createdAt,
-        saleDate: r.saleDate,
-        registerName: r.registerName || r.idPokl,
-        totalAmount: r.totalAmount,
-        isSummaryOnly: r.isSummaryOnly,
-        paymentMethod: r.paymentMethod,
-        eetRequested: r.eet.requested,
-        eetStatus: r.eet.status,
-        eetEnvironment: r.eet.environment,
-        eetFik: r.eet.fik,
-        eetGeneratedOfflineAt: r.eet.generatedOfflineAt,
-        eetSentAt: r.eet.sentAt,
-        isStorno: r.isStorno,
-        stornoOfReceiptNumber: r.stornoOfReceiptNumber,
-        stornoedByReceiptNumber: r.stornoedByReceiptNumber,
-        itemsCount: r.items.reduce((sum, i) => sum + i.quantity, 0),
-        itemsPreview: r.items.map((i) => `${i.quantity}× ${i.name}`).join(', '),
-        printedAt: r.printedAt,
-      })
+      (r): ReceiptListItem => {
+        const stornoDoc = this.findLinkedStornoReceipt(params.customerId, r);
+        return {
+          id: r.id,
+          receiptNumber: r.receiptNumber,
+          variableSymbol: r.variableSymbol,
+          createdAt: r.createdAt,
+          saleDate: r.saleDate,
+          registerName: r.registerName || r.idPokl,
+          totalAmount: r.totalAmount,
+          isSummaryOnly: r.isSummaryOnly,
+          paymentMethod: r.paymentMethod,
+          eetRequested: r.eet.requested,
+          eetStatus: r.eet.status,
+          eetEnvironment: r.eet.environment,
+          eetFik: r.eet.fik,
+          eetGeneratedOfflineAt: r.eet.generatedOfflineAt,
+          eetSentAt: r.eet.sentAt,
+          isStorno: r.isStorno,
+          stornoOfReceiptNumber: r.stornoOfReceiptNumber,
+          stornoedByReceiptNumber: r.stornoedByReceiptNumber,
+          stornoedAt: stornoDoc?.createdAt,
+          stornoEetStatus: stornoDoc?.eet.status,
+          stornoEetSentAt: stornoDoc?.eet.sentAt,
+          itemsCount: r.items.reduce((sum, i) => sum + i.quantity, 0),
+          itemsPreview: r.items.map((i) => `${i.quantity}× ${i.name}`).join(', '),
+          printedAt: r.printedAt,
+        };
+      }
     );
 
     return {
@@ -1077,29 +1246,35 @@ class ServerRepository {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
     const slice = matching.slice(params.offset, params.offset + params.limit).map(
-      (r): ReceiptListItem => ({
-        id: r.id,
-        receiptNumber: r.receiptNumber,
-        variableSymbol: r.variableSymbol,
-        createdAt: r.createdAt,
-        saleDate: r.saleDate,
-        registerName: r.registerName || r.idPokl,
-        totalAmount: r.totalAmount,
-        isSummaryOnly: r.isSummaryOnly,
-        paymentMethod: r.paymentMethod,
-        eetRequested: r.eet.requested,
-        eetStatus: r.eet.status,
-        eetEnvironment: r.eet.environment,
-        eetFik: r.eet.fik,
-        eetGeneratedOfflineAt: r.eet.generatedOfflineAt,
-        eetSentAt: r.eet.sentAt,
-        isStorno: r.isStorno,
-        stornoOfReceiptNumber: r.stornoOfReceiptNumber,
-        stornoedByReceiptNumber: r.stornoedByReceiptNumber,
-        itemsCount: r.items.reduce((sum, i) => sum + i.quantity, 0),
-        itemsPreview: r.items.map((i) => `${i.quantity}× ${i.name}`).join(', '),
-        printedAt: r.printedAt,
-      })
+      (r): ReceiptListItem => {
+        const stornoDoc = this.findLinkedStornoReceipt(params.customerId, r);
+        return {
+          id: r.id,
+          receiptNumber: r.receiptNumber,
+          variableSymbol: r.variableSymbol,
+          createdAt: r.createdAt,
+          saleDate: r.saleDate,
+          registerName: r.registerName || r.idPokl,
+          totalAmount: r.totalAmount,
+          isSummaryOnly: r.isSummaryOnly,
+          paymentMethod: r.paymentMethod,
+          eetRequested: r.eet.requested,
+          eetStatus: r.eet.status,
+          eetEnvironment: r.eet.environment,
+          eetFik: r.eet.fik,
+          eetGeneratedOfflineAt: r.eet.generatedOfflineAt,
+          eetSentAt: r.eet.sentAt,
+          isStorno: r.isStorno,
+          stornoOfReceiptNumber: r.stornoOfReceiptNumber,
+          stornoedByReceiptNumber: r.stornoedByReceiptNumber,
+          stornoedAt: stornoDoc?.createdAt,
+          stornoEetStatus: stornoDoc?.eet.status,
+          stornoEetSentAt: stornoDoc?.eet.sentAt,
+          itemsCount: r.items.reduce((sum, i) => sum + i.quantity, 0),
+          itemsPreview: r.items.map((i) => `${i.quantity}× ${i.name}`).join(', '),
+          printedAt: r.printedAt,
+        };
+      }
     );
 
     return {

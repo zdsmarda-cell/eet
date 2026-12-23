@@ -35,7 +35,7 @@ interface ThermalReceiptViewProps {
   printerState: PrinterConnectionState;
   onClose: () => void;
   onPrintWifi: (receipt: ReceiptDetail) => Promise<void>;
-  onResendEet: (receipt: ReceiptDetail) => Promise<void>;
+  onResendEet: (receipt: ReceiptDetail, targetReceiptId?: string) => Promise<void>;
   onStorno: (receipt: ReceiptDetail) => Promise<void>;
   onOpenPrinterModal: () => void;
 }
@@ -55,6 +55,7 @@ export function ThermalReceiptView({
   const [stornoing, setStornoing] = useState(false);
   const [confirmStorno, setConfirmStorno] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<'none' | 'eet' | 'escpos'>('none');
+  const [eetRecordChoice, setEetRecordChoice] = useState<'sale' | 'storno'>('sale');
   const [eetPayloadTab, setEetPayloadTab] = useState<'xml' | 'json' | 'response' | 'history'>(
     'xml',
   );
@@ -63,6 +64,22 @@ export function ThermalReceiptView({
 
   const showPaymentQr = receipt.paymentMethod === 'qr' && Boolean(receipt.spaydPayload);
   const [zoomedQr, setZoomedQr] = useState<{ title: string; payload: string } | null>(null);
+
+  const hasLinkedStorno = Boolean(receipt.linkedStorno);
+  const activeRecordChoice: 'sale' | 'storno' =
+    hasLinkedStorno && eetRecordChoice === 'storno' ? 'storno' : 'sale';
+
+  const activeEet = activeRecordChoice === 'storno' ? receipt.linkedStorno!.eet : receipt.eet;
+  const activeReceiptNumber =
+    activeRecordChoice === 'storno' ? receipt.linkedStorno!.receiptNumber : receipt.receiptNumber;
+  const activeCreatedAt =
+    activeRecordChoice === 'storno' ? receipt.linkedStorno!.createdAt : receipt.createdAt;
+  const activeTotalAmount =
+    activeRecordChoice === 'storno' ? receipt.linkedStorno!.totalAmount : receipt.totalAmount;
+  const activeIdProvoz =
+    activeRecordChoice === 'storno' ? receipt.linkedStorno!.idProvoz : receipt.idProvoz;
+  const activeIdPokl =
+    activeRecordChoice === 'storno' ? receipt.linkedStorno!.idPokl : receipt.idPokl;
 
   const isPrinterReady =
     printerState.status === 'connected' || printerState.status === 'virtual';
@@ -80,10 +97,10 @@ export function ThermalReceiptView({
     }
   };
 
-  const handleResend = async () => {
+  const handleResend = async (targetReceiptId?: string) => {
     setResending(true);
     try {
-      await onResendEet(receipt);
+      await onResendEet(receipt, targetReceiptId);
     } finally {
       setResending(false);
     }
@@ -118,7 +135,11 @@ export function ThermalReceiptView({
     key: string
   ) => {
     const safeNumber = receipt.receiptNumber.replace(/[^A-Za-z0-9_-]/g, '_') || receipt.id;
-    const filename = `eet-${safeNumber}-${suffix}.${ext}`;
+    const stornoPart =
+      activeRecordChoice === 'storno' && receipt.linkedStorno
+        ? `-storno-${receipt.linkedStorno.receiptNumber.replace(/[^A-Za-z0-9_-]/g, '_')}`
+        : '';
+    const filename = `eet-${safeNumber}${stornoPart}-${suffix}.${ext}`;
     const blob = new Blob([content], { type: 'application/octet-stream' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -138,39 +159,39 @@ export function ThermalReceiptView({
     }, 2500);
   };
 
-  const sd = receipt.eet.structuredData;
+  const sd = activeEet.structuredData;
   const displayXmlPayload =
-    receipt.eet.xmlPayload ??
+    activeEet.xmlPayload ??
     [
       '<?xml version="1.0" encoding="UTF-8"?>',
-      `<!-- Rekonstruovaný náhled EET v4.1 pro doklad ${receipt.receiptNumber} -->`,
+      `<!-- Rekonstruovaný náhled EET v4.1 pro doklad ${activeReceiptNumber} -->`,
       '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:eet="http://fs.gov.cz/eet/schema/v4">',
       '  <soapenv:Body>',
       '    <eet:Trzba>',
-      `      <eet:Hlavicka dat_odesl="${sd?.datTrzby ?? receipt.createdAt}" prvni_zaslani="${sd?.prvniZaslani === false ? 'false' : 'true'}" overeni="false"/>`,
-      `      <eet:Data eic_popl="${sd?.dicPopl ?? ''}" id_jednotky="${sd?.idProvoz ?? receipt.idProvoz}" id_pokl="${sd?.idPokl ?? receipt.idPokl}" porad_cis="${sd?.poradCis ?? receipt.receiptNumber}" dat_trzby="${sd?.datTrzby ?? receipt.createdAt}" celk_trzba="${sd?.celkTrzba ?? (receipt.totalAmount !== null ? receipt.totalAmount.toFixed(2) : '0.00')}"/>`,
+      `      <eet:Hlavicka dat_odesl="${sd?.datTrzby ?? activeCreatedAt}" prvni_zaslani="${sd?.prvniZaslani === false ? 'false' : 'true'}" overeni="false"/>`,
+      `      <eet:Data eic_popl="${sd?.dicPopl ?? ''}" id_jednotky="${sd?.idProvoz ?? activeIdProvoz}" id_pokl="${sd?.idPokl ?? activeIdPokl}" porad_cis="${sd?.poradCis ?? activeReceiptNumber}" dat_trzby="${sd?.datTrzby ?? activeCreatedAt}" celk_trzba="${sd?.celkTrzba ?? (activeTotalAmount !== null ? activeTotalAmount.toFixed(2) : '0.00')}"/>`,
       '    </eet:Trzba>',
       '  </soapenv:Body>',
       '</soapenv:Envelope>',
     ].join('\n');
 
   const displayJsonPayload =
-    receipt.eet.jsonPayload ??
+    activeEet.jsonPayload ??
     JSON.stringify(
       {
-        receiptNumber: receipt.receiptNumber,
-        environment: receipt.eet.environment,
-        status: receipt.eet.status,
-        fik: receipt.eet.fik,
-        bkp: receipt.eet.bkp,
-        structuredData: receipt.eet.structuredData,
+        receiptNumber: activeReceiptNumber,
+        environment: activeEet.environment,
+        status: activeEet.status,
+        fik: activeEet.fik,
+        bkp: activeEet.bkp,
+        structuredData: activeEet.structuredData,
       },
       null,
       2
     );
 
   const effectiveEetTab: 'xml' | 'json' | 'response' | 'history' =
-    eetPayloadTab === 'response' && !receipt.eet.responseXml ? 'xml' : eetPayloadTab;
+    eetPayloadTab === 'response' && !activeEet.responseXml ? 'xml' : eetPayloadTab;
 
   const escPosBytes = inspectorTab === 'escpos' ? buildReceiptEscPos(receipt, customer) : null;
   const escPosHexPreview = escPosBytes
@@ -465,6 +486,108 @@ export function ThermalReceiptView({
               </>
             )}
 
+            {receipt.linkedStorno && (
+              <>
+                <div className="my-3 border-t border-dashed border-rose-400" />
+                <div className="text-center text-[11px] font-bold text-rose-800">
+                  EET — STORNO TRŽBY (2. ZÁZNAM)
+                </div>
+                <div className="mt-1 space-y-1 text-[10px] leading-snug text-slate-800">
+                  <div className="flex justify-between">
+                    <span>Storno doklad:</span>
+                    <span className="font-semibold text-rose-800">
+                      {receipt.linkedStorno.receiptNumber}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Čas storna:</span>
+                    <span>{formatDateTimeCs(receipt.linkedStorno.createdAt)}</span>
+                  </div>
+                  {receipt.linkedStorno.totalAmount !== null && (
+                    <div className="flex justify-between">
+                      <span>Částka storna:</span>
+                      <span className="font-semibold text-rose-800">
+                        {formatCzkFixed(receipt.linkedStorno.totalAmount)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between">
+                    <span>Prostředí / Stav:</span>
+                    <span>
+                      {receipt.linkedStorno.eet.environment === 'production'
+                        ? 'Ostré'
+                        : 'Playground'}{' '}
+                      · {eetDeliveryStatusLabel(receipt.linkedStorno.eet.status)}
+                    </span>
+                  </div>
+                  {receipt.linkedStorno.eet.fik ? (
+                    <div>
+                      <div className="text-slate-500">FIK (storno):</div>
+                      <div className="break-all font-semibold text-slate-950">
+                        {receipt.linkedStorno.eet.fik}
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <div
+                        className={`font-semibold ${
+                          receipt.linkedStorno.eet.status === 'expired_offline'
+                            ? 'text-rose-800'
+                            : 'text-amber-800'
+                        }`}
+                      >
+                        {receipt.linkedStorno.eet.status === 'expired_offline'
+                          ? 'FIK storna nepřidělen (vypršela 48h lhůta)'
+                          : 'FIK storna nepřidělen (offline fronta)'}
+                      </div>
+                      {receipt.linkedStorno.eet.pkp && (
+                        <>
+                          <div className="mt-1 text-slate-500">PKP (storno):</div>
+                          <div className="break-all text-[9px]">{receipt.linkedStorno.eet.pkp}</div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {receipt.linkedStorno.eet.generatedOfflineAt && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Storno offline od:</span>
+                      <span>{formatDateTimeCs(receipt.linkedStorno.eet.generatedOfflineAt)}</span>
+                    </div>
+                  )}
+                  {receipt.linkedStorno.eet.sentAt && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">
+                        {receipt.linkedStorno.eet.status === 'sent_delayed'
+                          ? 'Storno doposláno do EET:'
+                          : 'Storno odesláno do EET:'}
+                      </span>
+                      <span className="font-semibold text-rose-900">
+                        {formatDateTimeCs(receipt.linkedStorno.eet.sentAt)}
+                      </span>
+                    </div>
+                  )}
+                  {receipt.linkedStorno.eet.bkp && (
+                    <div>
+                      <div className="text-slate-500">BKP (storno):</div>
+                      <div className="break-all font-medium">{receipt.linkedStorno.eet.bkp}</div>
+                    </div>
+                  )}
+                  <div className="pt-1 text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEetRecordChoice('storno');
+                        setInspectorTab('eet');
+                      }}
+                      className="font-sans text-[10px] font-semibold text-rose-700 underline hover:text-rose-900"
+                    >
+                      Zobrazit XML a čas 2. EET záznamu (storno)
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+
             {customer.receiptFooter && (
               <div className="mt-4 border-t border-dashed border-slate-400 pt-3 text-center text-[11px] text-slate-700">
                 {customer.receiptFooter}
@@ -521,16 +644,106 @@ export function ThermalReceiptView({
             <div className="mx-auto mt-4 max-w-[380px] space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="font-semibold text-slate-900">
-                  EET struktura (
-                  {receipt.isVatPayerSnapshot ? 'Plátce DPH' : 'Neplátce DPH'})
+                  EET struktura ({receipt.isVatPayerSnapshot ? 'Plátce DPH' : 'Neplátce DPH'})
                 </div>
                 <span className="font-mono text-[10px] text-slate-500">
-                  {receipt.eet.requested && receipt.eet.status !== 'not_registered'
-                    ? receipt.eet.environment === 'production'
+                  {activeEet.requested && activeEet.status !== 'not_registered'
+                    ? activeEet.environment === 'production'
                       ? 'Ostré EET'
                       : 'Playground'
                     : 'Bez EET'}
                 </span>
+              </div>
+
+              {/* 2-record EET switcher when the receipt has been stornoed */}
+              {receipt.linkedStorno && (
+                <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setEetRecordChoice('sale')}
+                    className={`rounded-lg px-2.5 py-2 text-left transition-colors ${
+                      activeRecordChoice === 'sale'
+                        ? 'bg-teal-700 text-white shadow-xs'
+                        : 'text-slate-700 hover:bg-white/70'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold">1. Původní tržba</div>
+                    <div
+                      className={`mt-0.5 font-mono text-[10px] tabular-nums ${
+                        activeRecordChoice === 'sale' ? 'text-teal-100' : 'text-slate-500'
+                      }`}
+                    >
+                      {formatDateTimeCs(receipt.eet.sentAt ?? receipt.createdAt)}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEetRecordChoice('storno')}
+                    className={`rounded-lg px-2.5 py-2 text-left transition-colors ${
+                      activeRecordChoice === 'storno'
+                        ? 'bg-rose-700 text-white shadow-xs'
+                        : 'text-slate-700 hover:bg-white/70'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold">
+                      2. Storno ({receipt.linkedStorno.receiptNumber})
+                    </div>
+                    <div
+                      className={`mt-0.5 font-mono text-[10px] tabular-nums ${
+                        activeRecordChoice === 'storno' ? 'text-rose-100' : 'text-slate-500'
+                      }`}
+                    >
+                      {formatDateTimeCs(
+                        receipt.linkedStorno.eet.sentAt ?? receipt.linkedStorno.createdAt
+                      )}
+                    </div>
+                  </button>
+                </div>
+              )}
+
+              {/* Active EET record timestamp & status summary */}
+              <div
+                className={`space-y-1 rounded-lg border px-3 py-2 text-[11px] ${
+                  activeRecordChoice === 'storno'
+                    ? 'border-rose-200 bg-rose-50/70 text-rose-950'
+                    : 'border-slate-200 bg-slate-50 text-slate-800'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Doklad / Stav:</span>
+                  <span className="font-semibold">
+                    {activeReceiptNumber} · {eetDeliveryStatusLabel(activeEet.status)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Čas odeslání do EET:</span>
+                  <span className="font-mono font-semibold tabular-nums">
+                    {activeEet.sentAt
+                      ? formatDateTimeCs(activeEet.sentAt)
+                      : `Neodesláno (${formatDateTimeCs(activeCreatedAt)})`}
+                  </span>
+                </div>
+                {activeEet.fik && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500">FIK:</span>
+                    <span className="truncate font-mono text-[10px]">{activeEet.fik}</span>
+                  </div>
+                )}
+                {activeRecordChoice === 'storno' &&
+                  receipt.linkedStorno &&
+                  activeEet.status === 'pending_offline' && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        disabled={resending}
+                        onClick={() => void handleResend(receipt.linkedStorno!.id)}
+                        className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-rose-700 px-3 text-[11px] font-semibold text-white hover:bg-rose-800 disabled:opacity-60"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${resending ? 'animate-spin' : ''}`} />
+                        <span>{resending ? 'Odesílám storno…' : 'Doposlat storno do EET'}</span>
+                      </button>
+                    </div>
+                  )}
               </div>
 
               <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 text-[11px] font-semibold">
@@ -556,7 +769,7 @@ export function ThermalReceiptView({
                 >
                   JSON
                 </button>
-                {receipt.eet.responseXml && (
+                {activeEet.responseXml && (
                   <button
                     type="button"
                     onClick={() => setEetPayloadTab('response')}
@@ -578,7 +791,7 @@ export function ThermalReceiptView({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Historie ({receipt.eet.transmissions.length})
+                  Historie ({activeEet.transmissions.length})
                 </button>
               </div>
 
@@ -591,29 +804,40 @@ export function ThermalReceiptView({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => handleCopyPayload(displayXmlPayload, 'xml')}
+                        onClick={() =>
+                          handleCopyPayload(displayXmlPayload, `${activeRecordChoice}-xml`)
+                        }
                         className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                       >
-                        {copiedKey === 'xml' ? (
+                        {copiedKey === `${activeRecordChoice}-xml` ? (
                           <Check className="h-3 w-3 text-teal-700" />
                         ) : (
                           <Copy className="h-3 w-3" />
                         )}
-                        <span>{copiedKey === 'xml' ? 'Zkopírováno' : 'Kopírovat'}</span>
+                        <span>
+                          {copiedKey === `${activeRecordChoice}-xml` ? 'Zkopírováno' : 'Kopírovat'}
+                        </span>
                       </button>
                       <button
                         type="button"
                         onClick={() =>
-                          handleDownloadPayload(displayXmlPayload, 'request', 'xml', 'xml')
+                          handleDownloadPayload(
+                            displayXmlPayload,
+                            'request',
+                            'xml',
+                            `${activeRecordChoice}-xml`
+                          )
                         }
                         className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                       >
-                        {downloadedKey === 'xml' ? (
+                        {downloadedKey === `${activeRecordChoice}-xml` ? (
                           <Check className="h-3 w-3 text-teal-700" />
                         ) : (
                           <Download className="h-3 w-3" />
                         )}
-                        <span>{downloadedKey === 'xml' ? 'Staženo' : '.xml'}</span>
+                        <span>
+                          {downloadedKey === `${activeRecordChoice}-xml` ? 'Staženo' : '.xml'}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -632,29 +856,40 @@ export function ThermalReceiptView({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => handleCopyPayload(displayJsonPayload, 'json')}
+                        onClick={() =>
+                          handleCopyPayload(displayJsonPayload, `${activeRecordChoice}-json`)
+                        }
                         className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                       >
-                        {copiedKey === 'json' ? (
+                        {copiedKey === `${activeRecordChoice}-json` ? (
                           <Check className="h-3 w-3 text-teal-700" />
                         ) : (
                           <Copy className="h-3 w-3" />
                         )}
-                        <span>{copiedKey === 'json' ? 'Zkopírováno' : 'Kopírovat'}</span>
+                        <span>
+                          {copiedKey === `${activeRecordChoice}-json` ? 'Zkopírováno' : 'Kopírovat'}
+                        </span>
                       </button>
                       <button
                         type="button"
                         onClick={() =>
-                          handleDownloadPayload(displayJsonPayload, 'payload', 'json', 'json')
+                          handleDownloadPayload(
+                            displayJsonPayload,
+                            'payload',
+                            'json',
+                            `${activeRecordChoice}-json`
+                          )
                         }
                         className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                       >
-                        {downloadedKey === 'json' ? (
+                        {downloadedKey === `${activeRecordChoice}-json` ? (
                           <Check className="h-3 w-3 text-teal-700" />
                         ) : (
                           <Download className="h-3 w-3" />
                         )}
-                        <span>{downloadedKey === 'json' ? 'Staženo' : '.json'}</span>
+                        <span>
+                          {downloadedKey === `${activeRecordChoice}-json` ? 'Staženo' : '.json'}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -664,59 +899,70 @@ export function ThermalReceiptView({
                 </div>
               )}
 
-              {effectiveEetTab === 'response' && receipt.eet.responseXml && (
+              {effectiveEetTab === 'response' && activeEet.responseXml && (
                 <div>
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <span className="text-[11px] text-slate-500">
-                      Odpověď Finanční správy ({receipt.eet.responseXml.length} znaků)
+                      Odpověď Finanční správy ({activeEet.responseXml.length} znaků)
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => handleCopyPayload(receipt.eet.responseXml!, 'response')}
+                        onClick={() =>
+                          handleCopyPayload(
+                            activeEet.responseXml!,
+                            `${activeRecordChoice}-response`
+                          )
+                        }
                         className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                       >
-                        {copiedKey === 'response' ? (
+                        {copiedKey === `${activeRecordChoice}-response` ? (
                           <Check className="h-3 w-3 text-teal-700" />
                         ) : (
                           <Copy className="h-3 w-3" />
                         )}
-                        <span>{copiedKey === 'response' ? 'Zkopírováno' : 'Kopírovat'}</span>
+                        <span>
+                          {copiedKey === `${activeRecordChoice}-response`
+                            ? 'Zkopírováno'
+                            : 'Kopírovat'}
+                        </span>
                       </button>
                       <button
                         type="button"
                         onClick={() =>
                           handleDownloadPayload(
-                            receipt.eet.responseXml!,
+                            activeEet.responseXml!,
                             'response',
                             'xml',
-                            'response'
+                            `${activeRecordChoice}-response`
                           )
                         }
                         className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                       >
-                        {downloadedKey === 'response' ? (
+                        {downloadedKey === `${activeRecordChoice}-response` ? (
                           <Check className="h-3 w-3 text-teal-700" />
                         ) : (
                           <Download className="h-3 w-3" />
                         )}
-                        <span>{downloadedKey === 'response' ? 'Staženo' : '.xml'}</span>
+                        <span>
+                          {downloadedKey === `${activeRecordChoice}-response` ? 'Staženo' : '.xml'}
+                        </span>
                       </button>
                     </div>
                   </div>
                   <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-950 p-2.5 font-mono text-[10px] leading-relaxed text-amber-100">
-                    {receipt.eet.responseXml}
+                    {activeEet.responseXml}
                   </pre>
                 </div>
               )}
 
               {effectiveEetTab === 'history' && (
                 <div>
-                  {receipt.eet.transmissions.length === 0 ? (
+                  {activeEet.transmissions.length === 0 ? (
                     <p className="text-slate-500">Tento doklad nebyl odesílán do EET.</p>
                   ) : (
                     <ul className="space-y-2 border-t border-slate-100 pt-2">
-                      {receipt.eet.transmissions.map((tx, idx) => (
+                      {activeEet.transmissions.map((tx, idx) => (
                         <li key={tx.id} className="space-y-0.5 rounded-lg bg-slate-50 p-2">
                           <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[11px]">
                             <span className="inline-flex items-center gap-1 font-semibold text-slate-900">
@@ -823,7 +1069,7 @@ export function ThermalReceiptView({
                 <button
                   type="button"
                   disabled={resending}
-                  onClick={handleResend}
+                  onClick={() => void handleResend()}
                   className="inline-flex min-h-[38px] items-center gap-1.5 font-semibold text-amber-700 hover:text-amber-900 whitespace-nowrap"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${resending ? 'animate-spin' : ''}`} />
@@ -860,7 +1106,7 @@ export function ThermalReceiptView({
                 }`}
               >
                 <FileCode2 className="h-3.5 w-3.5" />
-                <span>EET XML / JSON</span>
+                <span>{hasLinkedStorno ? 'EET XML / JSON (2)' : 'EET XML / JSON'}</span>
               </button>
               <button
                 type="button"

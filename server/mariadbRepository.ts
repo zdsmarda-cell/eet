@@ -20,6 +20,9 @@ import type {
   ReceiptFilters,
   ReceiptListItem,
   RegisterItem,
+  RevenueCalendarDay,
+  RevenueCalendarMonth,
+  RevenueCalendarResponse,
   UserRole,
   VatRate,
 } from '../src/types.ts';
@@ -1401,7 +1404,33 @@ export class MariaDbRepository implements DataStore {
       [receiptId, customerId]
     );
     const hydrated = await this.hydrateReceiptRows(customerId, rows);
-    return hydrated[0] ?? null;
+    const detail = hydrated[0] ?? null;
+    if (detail && detail.stornoedByReceiptNumber) {
+      const [stornoRows] = await this.pool.execute<RowDataPacket[]>(
+        `SELECT * FROM receipts
+         WHERE customer_id = ?
+           AND (receipt_number = ? OR (is_storno = 1 AND storno_of_receipt_number = ?))
+         LIMIT 1`,
+        [customerId, detail.stornoedByReceiptNumber, detail.receiptNumber]
+      );
+      const stornoHydrated = await this.hydrateReceiptRows(customerId, stornoRows);
+      const stornoDoc = stornoHydrated[0];
+      if (stornoDoc) {
+        return {
+          ...detail,
+          linkedStorno: {
+            id: stornoDoc.id,
+            receiptNumber: stornoDoc.receiptNumber,
+            createdAt: stornoDoc.createdAt,
+            totalAmount: stornoDoc.totalAmount,
+            idProvoz: stornoDoc.idProvoz,
+            idPokl: stornoDoc.idPokl,
+            eet: stornoDoc.eet,
+          },
+        };
+      }
+    }
+    return detail;
   }
 
   async updateReceipt(
@@ -1603,6 +1632,140 @@ export class MariaDbRepository implements DataStore {
     return { days, pendingEetTotal };
   }
 
+  async getRevenueCalendar(
+    customerId: string,
+    requestedYear?: number
+  ): Promise<RevenueCalendarResponse> {
+    const currentYear = new Date().getFullYear();
+    const year =
+      typeof requestedYear === 'number' &&
+      Number.isInteger(requestedYear) &&
+      requestedYear >= 2000 &&
+      requestedYear <= 2100
+        ? requestedYear
+        : currentYear;
+
+    const qualifyingWhere = `(eet_requested = 0 OR eet_status = 'not_registered' OR eet_environment = 'production')`;
+
+    const [yearRows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT DISTINCT YEAR(sale_date) AS yr
+       FROM receipts
+       WHERE customer_id = ? AND ${qualifyingWhere}
+       ORDER BY yr DESC`,
+      [customerId]
+    );
+
+    const yearsSet = new Set<number>([currentYear]);
+    for (const row of yearRows) {
+      const yr = Number(row.yr);
+      if (Number.isInteger(yr) && yr >= 2000 && yr <= 2100) {
+        yearsSet.add(yr);
+      }
+    }
+
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT
+        DATE_FORMAT(sale_date, '%Y-%m-%d') AS sale_date_str,
+        COUNT(*) AS receipt_count,
+        SUM(CASE WHEN is_storno = 1 THEN 1 ELSE 0 END) AS storno_count,
+        COALESCE(SUM(CASE WHEN is_summary_only = 0 THEN total_amount ELSE 0 END), 0) AS total_net,
+        COALESCE(SUM(CASE WHEN is_summary_only = 0 AND payment_method = 'cash' THEN total_amount ELSE 0 END), 0) AS cash_amt,
+        COALESCE(SUM(CASE WHEN is_summary_only = 0 AND payment_method = 'qr' THEN total_amount ELSE 0 END), 0) AS qr_amt,
+        COALESCE(SUM(CASE WHEN is_summary_only = 0 AND payment_method = 'card' THEN total_amount ELSE 0 END), 0) AS card_amt,
+        COALESCE(SUM(
+          CASE
+            WHEN is_summary_only = 0
+              AND eet_requested = 1
+              AND eet_environment = 'production'
+              AND eet_status IN ('sent_immediate', 'sent_delayed')
+            THEN total_amount
+            ELSE 0
+          END
+        ), 0) AS eet_sent_amt
+      FROM receipts
+      WHERE customer_id = ?
+        AND sale_date >= ?
+        AND sale_date <= ?
+        AND ${qualifyingWhere}
+      GROUP BY sale_date
+      ORDER BY sale_date ASC`,
+      [customerId, `${year}-01-01`, `${year}-12-31`]
+    );
+
+    const monthMap = new Map<string, RevenueCalendarMonth>();
+    const totals = {
+      receiptCount: 0,
+      stornoCount: 0,
+      cashAmount: 0,
+      qrAmount: 0,
+      cardAmount: 0,
+      eetSentAmount: 0,
+      totalNetAmount: 0,
+    };
+
+    for (const r of rows) {
+      const dateStr = String(r.sale_date_str);
+      const day: RevenueCalendarDay = {
+        date: dateStr,
+        receiptCount: Number(r.receipt_count),
+        stornoCount: Number(r.storno_count),
+        cashAmount: Math.round(Number(r.cash_amt) * 100) / 100,
+        qrAmount: Math.round(Number(r.qr_amt) * 100) / 100,
+        cardAmount: Math.round(Number(r.card_amt) * 100) / 100,
+        eetSentAmount: Math.round(Number(r.eet_sent_amt) * 100) / 100,
+        totalNetAmount: Math.round(Number(r.total_net) * 100) / 100,
+      };
+
+      const monthKey = dateStr.slice(0, 7);
+      const monthNumber = Number(dateStr.slice(5, 7));
+      let monthEntry = monthMap.get(monthKey);
+      if (!monthEntry) {
+        monthEntry = {
+          month: monthKey,
+          monthNumber,
+          receiptCount: 0,
+          stornoCount: 0,
+          cashAmount: 0,
+          qrAmount: 0,
+          cardAmount: 0,
+          eetSentAmount: 0,
+          totalNetAmount: 0,
+          days: [],
+        };
+        monthMap.set(monthKey, monthEntry);
+      }
+
+      monthEntry.days.push(day);
+      monthEntry.receiptCount += day.receiptCount;
+      monthEntry.stornoCount += day.stornoCount;
+      monthEntry.cashAmount = Math.round((monthEntry.cashAmount + day.cashAmount) * 100) / 100;
+      monthEntry.qrAmount = Math.round((monthEntry.qrAmount + day.qrAmount) * 100) / 100;
+      monthEntry.cardAmount = Math.round((monthEntry.cardAmount + day.cardAmount) * 100) / 100;
+      monthEntry.eetSentAmount =
+        Math.round((monthEntry.eetSentAmount + day.eetSentAmount) * 100) / 100;
+      monthEntry.totalNetAmount =
+        Math.round((monthEntry.totalNetAmount + day.totalNetAmount) * 100) / 100;
+
+      totals.receiptCount += day.receiptCount;
+      totals.stornoCount += day.stornoCount;
+      totals.cashAmount = Math.round((totals.cashAmount + day.cashAmount) * 100) / 100;
+      totals.qrAmount = Math.round((totals.qrAmount + day.qrAmount) * 100) / 100;
+      totals.cardAmount = Math.round((totals.cardAmount + day.cardAmount) * 100) / 100;
+      totals.eetSentAmount = Math.round((totals.eetSentAmount + day.eetSentAmount) * 100) / 100;
+      totals.totalNetAmount = Math.round((totals.totalNetAmount + day.totalNetAmount) * 100) / 100;
+    }
+
+    const months = Array.from(monthMap.values()).sort((a, b) => a.monthNumber - b.monthNumber);
+    const availableYears = Array.from(yearsSet).sort((a, b) => b - a);
+
+    return {
+      year,
+      availableYears,
+      totals,
+      months,
+    };
+  }
+
   async listReceiptsByDate(params: {
     customerId: string;
     date: string;
@@ -1634,10 +1797,14 @@ export class MariaDbRepository implements DataStore {
         r.eet_requested, r.eet_status, r.eet_environment, r.eet_fik,
         r.eet_generated_offline_at, r.eet_sent_at, r.printed_at,
         r.is_storno, r.storno_of_receipt_number, r.stornoed_by_receipt_no,
+        MAX(sr.created_at) AS stornoed_at,
+        MAX(sr.eet_status) AS storno_eet_status,
+        MAX(sr.eet_sent_at) AS storno_eet_sent_at,
         COALESCE(SUM(ri.quantity), 0) AS items_count,
         GROUP_CONCAT(CONCAT(ri.quantity, '× ', ri.name) SEPARATOR ', ') AS items_preview
       FROM receipts r
       LEFT JOIN receipt_items ri ON ri.receipt_id = r.id
+      LEFT JOIN receipts sr ON sr.customer_id = r.customer_id AND sr.receipt_number = r.stornoed_by_receipt_no
       WHERE r.customer_id = ? AND r.sale_date = ? ${filterSql}
       GROUP BY r.id
       ORDER BY r.created_at DESC
@@ -1664,6 +1831,9 @@ export class MariaDbRepository implements DataStore {
       isStorno: Boolean(r.is_storno),
       stornoOfReceiptNumber: r.storno_of_receipt_number ? String(r.storno_of_receipt_number) : undefined,
       stornoedByReceiptNumber: r.stornoed_by_receipt_no ? String(r.stornoed_by_receipt_no) : undefined,
+      stornoedAt: toIsoNullable(r.stornoed_at),
+      stornoEetStatus: r.storno_eet_status ? (String(r.storno_eet_status) as EetDeliveryStatus) : undefined,
+      stornoEetSentAt: toIsoNullable(r.storno_eet_sent_at),
       itemsCount: Number(r.items_count || 0),
       itemsPreview: String(r.items_preview || ''),
       printedAt: toIsoNullable(r.printed_at),
@@ -1708,10 +1878,14 @@ export class MariaDbRepository implements DataStore {
         r.eet_requested, r.eet_status, r.eet_environment, r.eet_fik,
         r.eet_generated_offline_at, r.eet_sent_at, r.printed_at,
         r.is_storno, r.storno_of_receipt_number, r.stornoed_by_receipt_no,
+        MAX(sr.created_at) AS stornoed_at,
+        MAX(sr.eet_status) AS storno_eet_status,
+        MAX(sr.eet_sent_at) AS storno_eet_sent_at,
         COALESCE(SUM(ri.quantity), 0) AS items_count,
         GROUP_CONCAT(CONCAT(ri.quantity, '× ', ri.name) SEPARATOR ', ') AS items_preview
       FROM receipts r
       LEFT JOIN receipt_items ri ON ri.receipt_id = r.id
+      LEFT JOIN receipts sr ON sr.customer_id = r.customer_id AND sr.receipt_number = r.stornoed_by_receipt_no
       WHERE r.customer_id = ? ${searchSql}
       GROUP BY r.id
       ORDER BY r.created_at DESC
@@ -1738,6 +1912,9 @@ export class MariaDbRepository implements DataStore {
       isStorno: Boolean(r.is_storno),
       stornoOfReceiptNumber: r.storno_of_receipt_number ? String(r.storno_of_receipt_number) : undefined,
       stornoedByReceiptNumber: r.stornoed_by_receipt_no ? String(r.stornoed_by_receipt_no) : undefined,
+      stornoedAt: toIsoNullable(r.stornoed_at),
+      stornoEetStatus: r.storno_eet_status ? (String(r.storno_eet_status) as EetDeliveryStatus) : undefined,
+      stornoEetSentAt: toIsoNullable(r.storno_eet_sent_at),
       itemsCount: Number(r.items_count || 0),
       itemsPreview: String(r.items_preview || ''),
       printedAt: toIsoNullable(r.printed_at),
