@@ -248,6 +248,15 @@ class ApiClient {
     this.persistCurrentState();
   }
 
+  updateCachedCustomerLocal(
+    partial: Partial<Omit<CustomerProfile, 'id' | 'email' | 'role' | 'createdAt'>>
+  ): CustomerProfile | null {
+    if (!this.currentCustomer) return null;
+    this.currentCustomer = { ...this.currentCustomer, ...partial };
+    this.persistCurrentState();
+    return this.currentCustomer;
+  }
+
   private isNearExpiry(): boolean {
     if (!this.expiresAt) return false;
     return new Date(this.expiresAt).getTime() - Date.now() < 5 * 60 * 1000;
@@ -866,6 +875,7 @@ class ApiClient {
     variableSymbol?: string;
     clientOfflineId?: string;
     offlineCreatedAt?: string;
+    offlineReceiptNumber?: string;
     printedAt?: string;
   }): Promise<ReceiptDetail> {
     const res = await this.request<{ receipt: ReceiptDetail }>('/api/receipts', {

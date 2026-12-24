@@ -1401,7 +1401,16 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         }
       }
 
-      const receiptNumber = await store.nextReceiptNumber(customer.id);
+      const rawOfflineReceiptNo =
+        typeof req.body?.offlineReceiptNumber === 'string'
+          ? req.body.offlineReceiptNumber.trim()
+          : '';
+      const validOfflineReceiptNo =
+        offlineCreatedAt && /^OFF-\d{6}-\d{4}$/.test(rawOfflineReceiptNo)
+          ? rawOfflineReceiptNo
+          : null;
+
+      const receiptNumber = validOfflineReceiptNo ?? (await store.nextReceiptNumber(customer.id));
       const createdAt = offlineCreatedAt ?? new Date().toISOString();
       const vatBreakdown = calculateVatBreakdownServer(items, customer.isVatPayer);
 

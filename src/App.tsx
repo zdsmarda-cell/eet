@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
@@ -52,14 +52,34 @@ import {
 } from './lib/wifiPrinter';
 import { AuthView } from './components/AuthView';
 import { PosView } from './components/PosView';
-import { AdminView } from './components/AdminView';
-import { AdminUsersSection } from './components/AdminUsersSection';
-import { CatalogView } from './components/CatalogView';
-import { SettingsView } from './components/SettingsView';
 import { ThermalReceiptView } from './components/ThermalReceiptView';
 import { PrinterModal } from './components/PrinterModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { createDefaultReceiptFilters } from './components/ReceiptFiltersPanel';
+
+const AdminView = lazy(() =>
+  import('./components/AdminView').then((m) => ({ default: m.AdminView }))
+);
+const AdminUsersSection = lazy(() =>
+  import('./components/AdminUsersSection').then((m) => ({ default: m.AdminUsersSection }))
+);
+const CatalogView = lazy(() =>
+  import('./components/CatalogView').then((m) => ({ default: m.CatalogView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+
+function SectionLoadingFallback() {
+  return (
+    <div className="mx-auto flex max-w-7xl items-center justify-center px-4 py-16 text-xs text-slate-500">
+      <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-xs">
+        <Loader2 className="h-4 w-4 animate-spin text-teal-700" />
+        <span>Načítám sekci…</span>
+      </div>
+    </div>
+  );
+}
 
 const ACTIVE_TAB_KEY = 'trhkasa_active_tab_v1';
 
@@ -484,20 +504,48 @@ export default function App() {
     }) => {
       setPrinterLastError(null);
       setDevicePrinterRevision((r) => r + 1);
-      await handleSaveSettings({
+      const customerPatch: Partial<Omit<CustomerProfile, 'id' | 'email' | 'role' | 'createdAt'>> = {
         wifiPrinterMode: patch.wifiPrinterMode,
         wifiPrinterHost: patch.wifiPrinterHost,
         wifiPrinterPort: patch.wifiPrinterPort,
         ...(patch.paperWidth ? { paperWidth: patch.paperWidth } : {}),
-      });
+      };
+
+      const applyLocal = () => {
+        const localUpdated = apiClient.updateCachedCustomerLocal(customerPatch);
+        if (localUpdated) {
+          setCustomer(localUpdated);
+        } else {
+          setCustomer((curr) => (curr ? { ...curr, ...customerPatch } : curr));
+        }
+        showToast('Nastavení Wi-Fi tiskárny uloženo lokálně v zařízení (offline režim).');
+      };
+
+      if (isOffline) {
+        applyLocal();
+        return;
+      }
+
+      try {
+        const updated = await apiClient.updateSettings(customerPatch);
+        setCustomer(updated);
+        showToast('Nastavení Wi-Fi tiskárny bylo uloženo.');
+      } catch (err) {
+        if (isNetworkError(err)) {
+          applyLocal();
+        } else {
+          showToast(localizeErrorMessage(err, 'Chyba při ukládání nastavení tiskárny.'));
+        }
+      }
     },
-    [handleSaveSettings]
+    [isOffline, showToast]
   );
 
   const handleSelectRegister = useCallback(
     async (registerId: string) => {
       if (isOffline) {
-        setCustomer((curr) => (curr ? { ...curr, activeRegisterId: registerId } : curr));
+        const localUpdated = apiClient.updateCachedCustomerLocal({ activeRegisterId: registerId });
+        setCustomer((curr) => localUpdated ?? (curr ? { ...curr, activeRegisterId: registerId } : curr));
         showToast('Aktivní pokladna přepnuta lokálně (offline režim).');
         return;
       }
@@ -868,13 +916,15 @@ export default function App() {
         </header>
 
         <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
-          <AdminUsersSection
-            currentCustomer={customer}
-            onSelfUpdated={setCustomer}
-            onSelfRegistersChanged={loadRegisters}
-            onImpersonateUser={handleImpersonateUser}
-            onToast={showToast}
-          />
+          <Suspense fallback={<SectionLoadingFallback />}>
+            <AdminUsersSection
+              currentCustomer={customer}
+              onSelfUpdated={setCustomer}
+              onSelfRegistersChanged={loadRegisters}
+              onImpersonateUser={handleImpersonateUser}
+              onToast={showToast}
+            />
+          </Suspense>
         </main>
 
         {toast && (
@@ -1176,45 +1226,51 @@ export default function App() {
         )}
 
         {activeTab === 'admin' && !isOffline && (
-          <AdminView
-            customer={customer}
-            registers={registers}
-            printerState={printerState}
-            dataRevision={dataRevision}
-            receiptFilters={receiptFilters}
-            onReceiptFiltersChange={setReceiptFilters}
-            onOpenReceipt={handleOpenReceiptById}
-            onReprintReceipt={handleReprintReceiptById}
-            onStornoReceipt={handleStornoReceiptById}
-            onPrintDailySummary={handlePrintDailySummary}
-            onOpenPrinterModal={() => setPrinterModalOpen(true)}
-            onSaveCustomer={handleSaveSettings}
-            onRegistersChanged={loadRegisters}
-            onDataChanged={() => setDataRevision((r) => r + 1)}
-            onOpenReceiptsForDate={handleOpenReceiptsForDate}
-            onToast={showToast}
-          />
+          <Suspense fallback={<SectionLoadingFallback />}>
+            <AdminView
+              customer={customer}
+              registers={registers}
+              printerState={printerState}
+              dataRevision={dataRevision}
+              receiptFilters={receiptFilters}
+              onReceiptFiltersChange={setReceiptFilters}
+              onOpenReceipt={handleOpenReceiptById}
+              onReprintReceipt={handleReprintReceiptById}
+              onStornoReceipt={handleStornoReceiptById}
+              onPrintDailySummary={handlePrintDailySummary}
+              onOpenPrinterModal={() => setPrinterModalOpen(true)}
+              onSaveCustomer={handleSaveSettings}
+              onRegistersChanged={loadRegisters}
+              onDataChanged={() => setDataRevision((r) => r + 1)}
+              onOpenReceiptsForDate={handleOpenReceiptsForDate}
+              onToast={showToast}
+            />
+          </Suspense>
         )}
 
         {activeTab === 'catalog' && !isOffline && (
-          <CatalogView
-            customer={customer}
-            onCatalogChanged={() => setCatalogRevision((r) => r + 1)}
-            onToast={showToast}
-          />
+          <Suspense fallback={<SectionLoadingFallback />}>
+            <CatalogView
+              customer={customer}
+              onCatalogChanged={() => setCatalogRevision((r) => r + 1)}
+              onToast={showToast}
+            />
+          </Suspense>
         )}
 
         {activeTab === 'settings' && !isOffline && (
-          <SettingsView
-            customer={customer}
-            registers={registers}
-            tokenExpiresAt={tokenExpiresAt}
-            printerState={printerState}
-            onSaveSettings={handleSaveSettings}
-            onRenewJwt={handleRenewJwt}
-            onLogout={impersonatingAdmin ? handleExitImpersonation : handleLogout}
-            onOpenPrinterModal={() => setPrinterModalOpen(true)}
-          />
+          <Suspense fallback={<SectionLoadingFallback />}>
+            <SettingsView
+              customer={customer}
+              registers={registers}
+              tokenExpiresAt={tokenExpiresAt}
+              printerState={printerState}
+              onSaveSettings={handleSaveSettings}
+              onRenewJwt={handleRenewJwt}
+              onLogout={impersonatingAdmin ? handleExitImpersonation : handleLogout}
+              onOpenPrinterModal={() => setPrinterModalOpen(true)}
+            />
+          </Suspense>
         )}
       </main>
 
@@ -1279,6 +1335,7 @@ export default function App() {
         <PrinterModal
           printerState={printerState}
           customer={customer}
+          isOffline={isOffline}
           onSavePrinterSettings={handleSavePrinterSettings}
           onClose={() => setPrinterModalOpen(false)}
           onToast={showToast}

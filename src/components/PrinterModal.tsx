@@ -39,6 +39,7 @@ import { fieldControlClass, type FieldErrors } from '../lib/validation';
 interface PrinterModalProps {
   printerState: PrinterConnectionState;
   customer: CustomerProfile;
+  isOffline?: boolean;
   onSavePrinterSettings: (patch: {
     wifiPrinterMode: WifiPrinterMode;
     wifiPrinterHost: string;
@@ -54,6 +55,7 @@ interface PrinterModalProps {
 export function PrinterModal({
   printerState,
   customer,
+  isOffline = false,
   onSavePrinterSettings,
   onClose,
   onToast,
@@ -339,6 +341,18 @@ export function PrinterModal({
         </div>
 
         <form onSubmit={handleSave} noValidate className="space-y-4 p-5">
+          {isOffline && (
+            <div className="rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs text-teal-950">
+              <div className="font-semibold">
+                Lokální Wi-Fi tiskárna funguje i bez internetu
+              </div>
+              <p className="mt-0.5 text-[11px] text-teal-900">
+                Přímý tisk (Epson ePOS, Můstek, RawBT, AirPrint) i tlačítko „Test tisku“ komunikují
+                přímo přes vaši lokální Wi-Fi síť. Změny se uloží lokálně v zařízení.
+              </p>
+            </div>
+          )}
+
           {/* Detected Device & Active Status Card */}
           <div className="rounded-xl border border-slate-200 bg-[#f4f5f7] p-3.5 space-y-2">
             <div className="flex items-center justify-between gap-2 text-xs">

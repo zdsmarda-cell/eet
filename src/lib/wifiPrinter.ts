@@ -308,6 +308,15 @@ export class EscPosBuilder {
     return this;
   }
 
+  wrappedLines(text: string): this {
+    const clean = text.trim();
+    if (!clean) return this;
+    for (let i = 0; i < clean.length; i += this.cols) {
+      this.line(clean.slice(i, i + this.cols));
+    }
+    return this;
+  }
+
   row(left: string, right: string): this {
     const cleanLeft = this.diacriticsMode === 'utf8' ? left : stripCzechDiacritics(left);
     const cleanRight = this.diacriticsMode === 'utf8' ? right : stripCzechDiacritics(right);
@@ -443,16 +452,24 @@ export function buildReceiptEscPos(
   if (receipt.eet.requested) {
     b.divider('-');
     b.align('center').bold(true).line('EET - EVIDENCE TRZEB').bold(false).align('left');
-    b.row('Rezim:', receipt.eet.mode === 'regular' ? 'Bezny' : 'Zjednoduseny');
+    const isOfflineEet = !receipt.eet.fik && receipt.eet.status === 'pending_offline';
+    b.row(
+      'Rezim:',
+      `${receipt.eet.mode === 'regular' ? 'Bezny' : 'Zjednoduseny'}${isOfflineEet ? ' (OFFLINE)' : ''}`
+    );
     if (receipt.eet.fik) {
       b.line('FIK:');
-      b.line(receipt.eet.fik);
+      b.wrappedLines(receipt.eet.fik);
     } else {
-      b.line('FIK: (offline fronta k doposlani)');
+      b.line('FIK: (offline - ceka na doposlani)');
+      if (receipt.eet.pkp) {
+        b.line('PKP:');
+        b.wrappedLines(receipt.eet.pkp);
+      }
     }
     if (receipt.eet.bkp) {
       b.line('BKP:');
-      b.line(receipt.eet.bkp);
+      b.wrappedLines(receipt.eet.bkp);
     }
   }
 
@@ -1362,7 +1379,13 @@ async function printReceiptViaBrowserWifi(
     if (receipt.eet.requested) {
       appendDivider(doc, root);
       appendCenterText(doc, root, 'EET — EVIDENCE TRŽEB', 'bold');
-      appendRow(doc, root, 'Režim:', receipt.eet.mode === 'regular' ? 'Běžný' : 'Zjednodušený');
+      const isOfflineEet = !receipt.eet.fik && receipt.eet.status === 'pending_offline';
+      appendRow(
+        doc,
+        root,
+        'Režim:',
+        `${receipt.eet.mode === 'regular' ? 'Běžný' : 'Zjednodušený'}${isOfflineEet ? ' (OFFLINE)' : ''}`
+      );
       if (receipt.eet.fik) {
         const fikEl = doc.createElement('div');
         fikEl.className = 'mono-wrap';
@@ -1371,8 +1394,14 @@ async function printReceiptViaBrowserWifi(
       } else {
         const offEl = doc.createElement('div');
         offEl.className = 'muted';
-        offEl.textContent = 'FIK: offline fronta k doposlání';
+        offEl.textContent = 'FIK: offline — čeká na doposlání';
         root.append(offEl);
+        if (receipt.eet.pkp) {
+          const pkpEl = doc.createElement('div');
+          pkpEl.className = 'mono-wrap';
+          pkpEl.textContent = `PKP: ${receipt.eet.pkp}`;
+          root.append(pkpEl);
+        }
       }
       if (receipt.eet.bkp) {
         const bkpEl = doc.createElement('div');
@@ -1727,6 +1756,13 @@ export async function testWifiPrinter(
   }
 
   if (effectiveMode === 'tcp') {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        ok: false,
+        message:
+          'Vzdálený serverový TCP tisk vyžaduje internet. Pro test a tisk přes lokální WiFi bez internetu přepněte režim na Epson ePOS (TM-P20II), lokální můstek, RawBT nebo AirPrint.',
+      };
+    }
     try {
       const res = await apiClient.testWifiPrinterTcp({ host, port });
       return { ok: true, message: res.message };
@@ -1739,7 +1775,7 @@ export async function testWifiPrinter(
   }
 
   try {
-    await printTestSlipViaBrowserWifi(customer);
+    await printTestSlipViaBrowserWifi(effectiveCustomer);
     return { ok: true, message: 'Zkušební lístek odeslán na systémovou WiFi tiskárnu.' };
   } catch (err) {
     return {
