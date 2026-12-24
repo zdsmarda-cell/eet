@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { CheckCircle2, Download, Share, Smartphone, X } from 'lucide-react';
+import { CheckCircle2, Download, RefreshCw, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { checkForAppUpdate } from '../lib/pwaUpdater';
 
 interface PWAInstallButtonProps {
   variant?: 'compact' | 'card';
@@ -10,6 +11,17 @@ export function PWAInstallButton({ variant = 'compact' }: PWAInstallButtonProps)
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [updating, setUpdating] = useState(false);
+
+  const handleForceUpdate = async () => {
+    if (updating) return;
+    setUpdating(true);
+    try {
+      await checkForAppUpdate({ force: true });
+    } finally {
+      window.setTimeout(() => setUpdating(false), 1500);
+    }
+  };
 
   const handleInstall = async () => {
     if (installing) return;
@@ -129,7 +141,7 @@ export function PWAInstallButton({ variant = 'compact' }: PWAInstallButtonProps)
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {isInstalled ? (
               <span className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 text-xs font-semibold text-emerald-800">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -155,6 +167,16 @@ export function PWAInstallButton({ variant = 'compact' }: PWAInstallButtonProps)
                 <span>Jak přidat na iPhone</span>
               </button>
             ) : null}
+
+            <button
+              type="button"
+              disabled={updating}
+              onClick={() => void handleForceUpdate()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${updating ? 'animate-spin' : ''}`} />
+              <span>{updating ? 'Aktualizuji…' : 'Aktualizovat verzi'}</span>
+            </button>
           </div>
         </section>
         {iosModal}

@@ -26,6 +26,18 @@ async function startServer() {
       },
       appType: 'spa',
     });
+    app.use((req, res, next) => {
+      if (
+        req.path === '/sw.js' ||
+        req.path === '/dev-sw.js' ||
+        req.path === '/registerSW.js' ||
+        req.path === '/manifest.webmanifest' ||
+        req.path === '/version.json'
+      ) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      }
+      next();
+    });
     app.use(vite.middlewares);
 
     // AI Studio dev preview always runs on port 3000 (PORT in .env is reserved for MariaDB 3306)
@@ -41,7 +53,13 @@ async function startServer() {
     app.use(
       express.static(distDir, {
         setHeaders(res, filePath) {
-          if (filePath.endsWith('sw.js') || filePath.endsWith('index.html')) {
+          if (
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('registerSW.js') ||
+            filePath.endsWith('manifest.webmanifest') ||
+            filePath.endsWith('version.json') ||
+            filePath.endsWith('index.html')
+          ) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
           }
         },

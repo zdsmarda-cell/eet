@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type {
   CartItem,
@@ -403,7 +405,9 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     return patch;
   }
 
-  // ---- Health Check ----
+  // ---- Health Check & App Version ----
+
+  const serverBootBuildId = new Date().toISOString();
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -411,6 +415,25 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       storage: store.backendName,
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.get('/api/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    let buildId = serverBootBuildId;
+    try {
+      const versionPath = path.resolve(process.cwd(), 'dist', 'version.json');
+      if (fs.existsSync(versionPath)) {
+        const parsed = JSON.parse(fs.readFileSync(versionPath, 'utf8')) as { buildId?: string };
+        if (parsed.buildId && typeof parsed.buildId === 'string') {
+          buildId = parsed.buildId;
+        }
+      }
+    } catch {
+      // fallback to serverBootBuildId
+    }
+    res.json({ buildId });
   });
 
   // ---- Public Auth Routes ----

@@ -5,7 +5,7 @@ import path from 'path';
 import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(({mode}) => {
+export default defineConfig(({command, mode}) => {
   const localEnv = loadEnv(mode, process.cwd(), '');
   const siblingBackendEnv = loadEnv(mode, path.resolve(process.cwd(), '../backend'), '');
   const siblingBeEnv = loadEnv(mode, path.resolve(process.cwd(), '../be'), '');
@@ -22,9 +22,13 @@ export default defineConfig(({mode}) => {
   if (validAppPort) {
     process.env.APP_PORT = validAppPort;
   }
+  const appBuildId = command === 'build' ? new Date().toISOString() : 'dev';
 
   return {
     envPrefix: ['VITE_', 'APP_PORT'],
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(appBuildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -70,10 +74,14 @@ export default defineConfig(({mode}) => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json$/],
           runtimeCaching: [
             {
               urlPattern: /\/api\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /\/version\.json(\?.*)?$/i,
               handler: 'NetworkOnly',
             },
             {
@@ -142,6 +150,13 @@ export default defineConfig(({mode}) => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.join(distDir, 'version.json'),
+              JSON.stringify({buildId: appBuildId}, null, 2),
+              'utf8'
+            );
           }
         },
       },
