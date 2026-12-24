@@ -924,7 +924,7 @@ export function PosView({
         {/* Per-sale EET toggle */}
         <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
           <div className="flex items-center gap-2">
-            {eetRequested && totalAmount !== null ? (
+            {eetRequested && customer.eetEnabled ? (
               <ShieldCheck className="h-4 w-4 text-teal-700 shrink-0" />
             ) : (
               <ShieldOff className="h-4 w-4 text-slate-400 shrink-0" />
@@ -932,8 +932,8 @@ export function PosView({
             <div>
               <div className="text-xs font-semibold text-slate-900">Evidovat do EET</div>
               <div className="text-[11px] text-slate-500">
-                {totalAmount === null
-                  ? 'Přidejte položku s cenou alespoň 1 Kč'
+                {!customer.eetEnabled
+                  ? 'EET vypnuto v nastavení'
                   : customer.isVatPayer
                     ? 'Plátce DPH'
                     : 'Neplátce DPH'}
@@ -943,10 +943,10 @@ export function PosView({
           <div className="flex rounded-lg bg-slate-100 p-0.5 shrink-0">
             <button
               type="button"
-              disabled={totalAmount === null || !customer.eetEnabled}
+              disabled={!customer.eetEnabled}
               onClick={() => setEetRequested(true)}
               className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-colors disabled:opacity-40 ${
-                eetRequested && totalAmount !== null
+                eetRequested && customer.eetEnabled
                   ? 'bg-teal-700 text-white'
                   : 'text-slate-600'
               }`}
@@ -957,7 +957,7 @@ export function PosView({
               type="button"
               onClick={() => setEetRequested(false)}
               className={`min-h-[34px] rounded-md px-2.5 text-xs font-semibold transition-colors ${
-                !eetRequested || totalAmount === null
+                !eetRequested || !customer.eetEnabled
                   ? 'bg-slate-800 text-white'
                   : 'text-slate-600'
               }`}
@@ -1971,74 +1971,76 @@ export function PosView({
                 ))}
               </div>
 
-              {/* Payment selector: ONLY QR Platba (first) and Hotově */}
-              {isEntryPriceValid && (
-                <div className="space-y-2">
-                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
-                    {(
-                      [
-                        { id: 'qr', label: 'QR Platba', Icon: QrCode },
-                        { id: 'cash', label: 'Hotově', Icon: Banknote },
-                      ] as const
-                    ).map(({ id, label, Icon }) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setEntryPayment(id)}
-                        className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                          entryPayment === id
-                            ? 'bg-white text-slate-950 shadow-xs'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        <Icon className="h-3.5 w-3.5 shrink-0" />
-                        <span>{label}</span>
-                      </button>
-                    ))}
-                  </div>
-
-                  {entryPayment === 'qr' && entryTotalAmount !== null && entryTotalAmount >= 1 && (
-                    entrySpaydPayload ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setZoomedQr({
-                            payload: entrySpaydPayload,
-                            amount: entryTotalAmount,
-                            variableSymbol: draftVs,
-                            accountLabel: effectiveBankAccount,
-                          })
-                        }
-                        className="flex w-full items-center justify-between rounded-xl border border-teal-200 bg-teal-50/50 px-3 py-2 text-left text-xs font-semibold text-teal-900 hover:bg-teal-50"
-                      >
-                        <span className="inline-flex items-center gap-1.5">
-                          <QrCode className="h-4 w-4 text-teal-700 shrink-0" />
-                          <span>
-                            Zobrazit QR kód ({formatCzk(entryTotalAmount)}
-                            {draftVs ? ` · VS ${draftVs}` : ''})
-                          </span>
-                        </span>
-                        <Maximize2 className="h-3.5 w-3.5 text-teal-700 shrink-0" />
-                      </button>
-                    ) : (
-                      <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
-                        Nastavte číslo účtu pokladny v sekci Administrace → Pokladny &amp; certifikáty.
-                      </div>
-                    )
-                  )}
+              {/* Payment selector: always visible to prevent mobile numpad jumping while typing */}
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+                  {(
+                    [
+                      { id: 'qr', label: 'QR Platba', Icon: QrCode },
+                      { id: 'cash', label: 'Hotově', Icon: Banknote },
+                    ] as const
+                  ).map(({ id, label, Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setEntryPayment(id)}
+                      className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                        entryPayment === id
+                          ? 'bg-white text-slate-950 shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{label}</span>
+                    </button>
+                  ))}
                 </div>
-              )}
 
-              {/* Direct EET Yes/No choice */}
+                {entryPayment === 'qr' &&
+                  (effectiveBankAccount ? (
+                    <button
+                      type="button"
+                      disabled={!entrySpaydPayload || entryTotalAmount === null || entryTotalAmount < 1}
+                      onClick={() => {
+                        if (!entrySpaydPayload || entryTotalAmount === null) return;
+                        setZoomedQr({
+                          payload: entrySpaydPayload,
+                          amount: entryTotalAmount,
+                          variableSymbol: draftVs,
+                          accountLabel: effectiveBankAccount,
+                        });
+                      }}
+                      className="flex min-h-[38px] w-full items-center justify-between rounded-xl border border-teal-200 bg-teal-50/50 px-3 py-2 text-left text-xs font-semibold text-teal-900 hover:bg-teal-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-50 disabled:text-slate-400"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <QrCode className="h-4 w-4 shrink-0" />
+                        <span>
+                          {entrySpaydPayload && entryTotalAmount !== null && entryTotalAmount >= 1
+                            ? `Zobrazit QR kód (${formatCzk(entryTotalAmount)}${
+                                draftVs ? ` · VS ${draftVs}` : ''
+                              })`
+                            : 'Zobrazit QR kód (po zadání částky)'}
+                        </span>
+                      </span>
+                      <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+                    </button>
+                  ) : (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                      Nastavte číslo účtu pokladny v sekci Administrace → Pokladny &amp; certifikáty.
+                    </div>
+                  ))}
+              </div>
+
+              {/* Direct EET Yes/No choice — always visible and interactive right away */}
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-[#f9fafb] px-3 py-2">
                 <span className="text-xs font-semibold text-slate-800">Evidovat EET?</span>
                 <div className="flex gap-1">
                   <button
                     type="button"
-                    disabled={!isEntryPriceValid || !customer.eetEnabled}
+                    disabled={!customer.eetEnabled}
                     onClick={() => setEntryEet(true)}
                     className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold transition-colors disabled:opacity-40 ${
-                      entryEet && isEntryPriceValid
+                      entryEet && customer.eetEnabled
                         ? 'bg-teal-700 text-white'
                         : 'border border-slate-200 bg-white text-slate-700'
                     }`}
@@ -2049,7 +2051,7 @@ export function PosView({
                     type="button"
                     onClick={() => setEntryEet(false)}
                     className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold transition-colors ${
-                      !entryEet || !isEntryPriceValid
+                      !entryEet || !customer.eetEnabled
                         ? 'bg-slate-900 text-white'
                         : 'border border-slate-200 bg-white text-slate-700'
                     }`}
