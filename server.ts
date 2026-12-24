@@ -17,14 +17,19 @@ async function startServer() {
   startEetQueueWorker(store);
 
   if (!config.isProd) {
+    const httpServer = http.createServer(app);
+    const disableHmr = process.env.DISABLE_HMR === 'true' || Boolean(process.env.K_SERVICE);
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: disableHmr ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
 
     // AI Studio dev preview always runs on port 3000 (PORT in .env is reserved for MariaDB 3306)
-    http.createServer(app).listen(3000, '0.0.0.0', () => {
+    httpServer.listen(3000, '0.0.0.0', () => {
       console.log(`TrhKasa dev server listening on http://0.0.0.0:3000 (${store.backendName})`);
     });
     return;

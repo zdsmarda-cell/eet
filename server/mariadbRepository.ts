@@ -105,7 +105,9 @@ function mapCustomerRow(row: RowDataPacket): CustomerProfile {
         : 'ascii',
     autoPrintOnSale: Boolean(row.auto_print),
     wifiPrinterMode:
-      row.wifi_printer_mode === 'tcp' || row.wifi_printer_mode === 'virtual'
+      row.wifi_printer_mode === 'tcp' ||
+      row.wifi_printer_mode === 'virtual' ||
+      row.wifi_printer_mode === 'epson_epos'
         ? row.wifi_printer_mode
         : 'browser',
     wifiPrinterHost: String(row.wifi_printer_host || ''),
@@ -179,7 +181,7 @@ const SCHEMA_STATEMENTS = [
     paper_width SMALLINT NOT NULL DEFAULT 58,
     diacritics_mode ENUM('ascii', 'cp852', 'utf8') NOT NULL DEFAULT 'ascii',
     auto_print TINYINT(1) NOT NULL DEFAULT 1,
-    wifi_printer_mode ENUM('browser', 'tcp', 'virtual') NOT NULL DEFAULT 'browser',
+    wifi_printer_mode ENUM('browser', 'tcp', 'virtual', 'epson_epos') NOT NULL DEFAULT 'browser',
     wifi_printer_host VARCHAR(120) NOT NULL DEFAULT '',
     wifi_printer_port INT NOT NULL DEFAULT 9100,
     receipt_seq_year INT NOT NULL DEFAULT 2026,
@@ -348,7 +350,10 @@ export class MariaDbRepository implements DataStore {
         'ALTER TABLE customers ADD COLUMN IF NOT EXISTS last_login_at DATETIME(3) NULL AFTER receipt_seq_num'
       );
       await conn.execute(
-        "ALTER TABLE customers ADD COLUMN IF NOT EXISTS wifi_printer_mode ENUM('browser', 'tcp', 'virtual') NOT NULL DEFAULT 'browser' AFTER auto_print"
+        "ALTER TABLE customers ADD COLUMN IF NOT EXISTS wifi_printer_mode ENUM('browser', 'tcp', 'virtual', 'epson_epos') NOT NULL DEFAULT 'browser' AFTER auto_print"
+      );
+      await conn.execute(
+        "ALTER TABLE customers MODIFY COLUMN wifi_printer_mode ENUM('browser', 'tcp', 'virtual', 'epson_epos') NOT NULL DEFAULT 'browser'"
       );
       await conn.execute(
         "ALTER TABLE customers ADD COLUMN IF NOT EXISTS wifi_printer_host VARCHAR(120) NOT NULL DEFAULT '' AFTER wifi_printer_mode"

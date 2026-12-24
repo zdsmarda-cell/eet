@@ -386,7 +386,8 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     if (
       body.wifiPrinterMode === 'browser' ||
       body.wifiPrinterMode === 'tcp' ||
-      body.wifiPrinterMode === 'virtual'
+      body.wifiPrinterMode === 'virtual' ||
+      body.wifiPrinterMode === 'epson_epos'
     ) {
       patch.wifiPrinterMode = body.wifiPrinterMode;
     }

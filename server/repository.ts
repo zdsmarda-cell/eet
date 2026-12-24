@@ -116,7 +116,9 @@ function stripSensitiveCustomer(c: StoredCustomer): CustomerProfile {
     ...profile,
     bankSwift: typeof profile.bankSwift === 'string' ? profile.bankSwift : '',
     wifiPrinterMode:
-      profile.wifiPrinterMode === 'tcp' || profile.wifiPrinterMode === 'virtual'
+      profile.wifiPrinterMode === 'tcp' ||
+      profile.wifiPrinterMode === 'virtual' ||
+      profile.wifiPrinterMode === 'epson_epos'
         ? profile.wifiPrinterMode
         : 'browser',
     wifiPrinterHost: typeof profile.wifiPrinterHost === 'string' ? profile.wifiPrinterHost : '',

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
   Download,
+  ExternalLink,
   Monitor,
   Printer,
   RefreshCw,
@@ -13,17 +14,22 @@ import {
 import type {
   CustomerProfile,
   DeviceWifiPrinterMode,
+  EpsonEposProtocol,
+  PaperWidth,
   PrinterConnectionState,
   WifiPrinterMode,
 } from '../types';
 import {
   checkLocalPrintBridgeHealth,
+  DEFAULT_EPSON_EPOS_DEVICE_ID,
   DEFAULT_LOCAL_BRIDGE_URL,
   detectClientPlatform,
   getDevicePrinterConfig,
   getLocalPrintBridgeScriptContent,
   normalizeBridgeUrl,
+  normalizeEposDeviceId,
   resolveEffectivePrinterMode,
+  resolveEpsonEposEndpoint,
   saveDevicePrinterConfig,
   testWifiPrinter,
   toAccountPrinterMode,
@@ -39,6 +45,7 @@ interface PrinterModalProps {
     wifiPrinterPort: number;
     deviceMode: DeviceWifiPrinterMode;
     bridgeUrl: string;
+    paperWidth?: PaperWidth;
   }) => Promise<void>;
   onClose: () => void;
   onToast: (msg: string) => void;
@@ -55,13 +62,20 @@ export function PrinterModal({
   const initialDeviceCfg = useMemo(() => getDevicePrinterConfig(), []);
 
   const [deviceMode, setDeviceMode] = useState<DeviceWifiPrinterMode>(
-    initialDeviceCfg.configured ? initialDeviceCfg.mode : customer.wifiPrinterMode || 'auto'
+    initialDeviceCfg.configured ? initialDeviceCfg.mode : customer.wifiPrinterMode || 'epson_epos'
   );
   const [host, setHost] = useState(customer.wifiPrinterHost || '');
   const [portStr, setPortStr] = useState(String(customer.wifiPrinterPort || 9100));
   const [bridgeUrl, setBridgeUrl] = useState(
     initialDeviceCfg.bridgeUrl || DEFAULT_LOCAL_BRIDGE_URL
   );
+  const [eposProtocol, setEposProtocol] = useState<EpsonEposProtocol>(
+    initialDeviceCfg.eposProtocol || 'auto'
+  );
+  const [eposDeviceId, setEposDeviceId] = useState(
+    initialDeviceCfg.eposDeviceId || DEFAULT_EPSON_EPOS_DEVICE_ID
+  );
+  const [setPaper58ForEpson, setSetPaper58ForEpson] = useState(customer.paperWidth !== 58);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [checkingBridge, setCheckingBridge] = useState(false);
@@ -78,12 +92,26 @@ export function PrinterModal({
     accountMode: customer.wifiPrinterMode || 'browser',
   });
 
-  const needsIpFields =
-    deviceMode === 'tcp' ||
-    deviceMode === 'bridge' ||
-    (deviceMode === 'auto' && platformInfo.platform !== 'android');
+  const isEpsonEpos = deviceMode === 'epson_epos' || previewEffectiveMode === 'epson_epos';
+  const needsTcpPortField =
+    !isEpsonEpos &&
+    (deviceMode === 'tcp' ||
+      deviceMode === 'bridge' ||
+      (deviceMode === 'auto' && platformInfo.platform !== 'android'));
+  const needsIpFields = isEpsonEpos || needsTcpPortField;
   const needsBridgeFields = deviceMode === 'bridge' || previewEffectiveMode === 'bridge';
   const showRawBtInfo = deviceMode === 'rawbt' || previewEffectiveMode === 'rawbt';
+
+  const eposPreviewEndpoint = useMemo(() => {
+    const cleanHost = host.trim();
+    if (!cleanHost) return null;
+    return resolveEpsonEposEndpoint({
+      host: cleanHost,
+      port: Number(portStr) || 9100,
+      protocol: eposProtocol,
+      deviceId: eposDeviceId,
+    });
+  }, [host, portStr, eposProtocol, eposDeviceId]);
 
   useEffect(() => {
     if (!needsBridgeFields) {
@@ -103,18 +131,33 @@ export function PrinterModal({
     };
   }, [needsBridgeFields, bridgeUrl]);
 
-  const validateFields = (): { host: string; port: number; bridgeUrl: string } | null => {
+  const validateFields = (): {
+    host: string;
+    port: number;
+    bridgeUrl: string;
+    eposProtocol: EpsonEposProtocol;
+    eposDeviceId: string;
+  } | null => {
     const errors: FieldErrors<'host' | 'port' | 'bridgeUrl'> = {};
-    const cleanHost = host.trim();
+    const cleanHost = host
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/.*$/, '');
     const portNum = Math.round(Number(portStr));
     const cleanBridge = normalizeBridgeUrl(bridgeUrl);
+    const cleanDeviceId = normalizeEposDeviceId(eposDeviceId);
 
     const requireHost =
-      deviceMode === 'tcp' || deviceMode === 'bridge' || previewEffectiveMode === 'bridge';
+      isEpsonEpos ||
+      deviceMode === 'tcp' ||
+      deviceMode === 'bridge' ||
+      previewEffectiveMode === 'bridge';
 
     if (requireHost) {
       if (!cleanHost) {
-        errors.host = 'Zadejte IP adresu nebo síťový název WiFi tiskárny (např. 192.168.1.50).';
+        errors.host = isEpsonEpos
+          ? 'Zadejte IP adresu tiskárny Epson TM-P20II v místní Wi-Fi síti (např. 192.168.1.50).'
+          : 'Zadejte IP adresu nebo síťový název WiFi tiskárny (např. 192.168.1.50).';
       } else if (!/^[a-zA-Z0-9.-]+$/.test(cleanHost)) {
         errors.host = 'Adresa tiskárny obsahuje nepovolené znaky.';
       } else if (
@@ -126,7 +169,10 @@ export function PrinterModal({
         errors.host = 'Zadejte adresu skutečné WiFi tiskárny v místní síti (ne localhost).';
       }
 
-      if (!portStr.trim() || !Number.isFinite(portNum) || portNum < 1 || portNum > 65535) {
+      if (
+        needsTcpPortField &&
+        (!portStr.trim() || !Number.isFinite(portNum) || portNum < 1 || portNum > 65535)
+      ) {
         errors.port = 'Port musí být číslo v rozsahu 1–65535 (obvykle 9100).';
       }
     }
@@ -141,8 +187,13 @@ export function PrinterModal({
     if (Object.keys(errors).length > 0) return null;
     return {
       host: cleanHost,
-      port: Number.isFinite(portNum) && portNum >= 1 && portNum <= 65535 ? portNum : 9100,
+      port:
+        !isEpsonEpos && Number.isFinite(portNum) && portNum >= 1 && portNum <= 65535
+          ? portNum
+          : customer.wifiPrinterPort || 9100,
       bridgeUrl: cleanBridge,
+      eposProtocol,
+      eposDeviceId: cleanDeviceId,
     };
   };
 
@@ -157,6 +208,8 @@ export function PrinterModal({
       saveDevicePrinterConfig({
         mode: deviceMode,
         bridgeUrl: valid.bridgeUrl,
+        eposProtocol: valid.eposProtocol,
+        eposDeviceId: valid.eposDeviceId,
       });
       await onSavePrinterSettings({
         wifiPrinterMode: toAccountPrinterMode(deviceMode),
@@ -164,6 +217,8 @@ export function PrinterModal({
         wifiPrinterPort: valid.port,
         deviceMode,
         bridgeUrl: valid.bridgeUrl,
+        paperWidth:
+          isEpsonEpos && customer.paperWidth !== 58 && setPaper58ForEpson ? 58 : undefined,
       });
       onClose();
     } finally {
@@ -183,6 +238,10 @@ export function PrinterModal({
         host: valid.host,
         port: valid.port,
         bridgeUrl: valid.bridgeUrl,
+        eposProtocol: valid.eposProtocol,
+        eposDeviceId: valid.eposDeviceId,
+        paperWidth:
+          isEpsonEpos && customer.paperWidth !== 58 && setPaper58ForEpson ? 58 : undefined,
       });
       setTestResult(res);
       onToast(res.message);
@@ -214,27 +273,29 @@ export function PrinterModal({
     desc: string;
   }> = [
     {
+      id: 'epson_epos',
+      title: 'Epson ePOS-Print Wi-Fi (TM-P20II — PC, iOS, Android)',
+      badge: 'Přímý tisk (všechna OS)',
+      desc: 'Tiskne tiše na pozadí přímo z prohlížeče na IP adresu tiskárny Epson bez můstku, bez RawBT a bez potvrzovacího okna na všech systémech.',
+    },
+    {
       id: 'auto',
       title: `Automaticky podle zařízení (${platformInfo.shortLabel})`,
-      badge: 'Doporučeno',
       desc: platformInfo.autoHint,
     },
     {
       id: 'bridge',
       title: 'Lokální tiskový můstek (PC / LAN → IP:9100)',
-      badge: platformInfo.platform === 'desktop' ? 'Tichý tisk na PC' : undefined,
-      desc: 'Tichý tisk na pozadí bez okna i z cloudové aplikace. Malý skript na PC přeposílá ESC/POS po místní Wi-Fi na port 9100.',
+      desc: 'Pro obecné ESC/POS tiskárny bez ePOS-Print. Malý skript na PC přeposílá tisk po lokální Wi-Fi na port 9100.',
     },
     {
       id: 'rawbt',
       title: 'Android RawBT (tichý tisk na pozadí)',
-      badge: platformInfo.platform === 'android' ? 'Tichý tisk Android' : undefined,
       desc: 'Odešle ESC/POS data přímo do aplikace RawBT v telefonu, která je bez potvrzovacího okna vytiskne po lokální Wi-Fi.',
     },
     {
       id: 'browser',
       title: 'Systémová WiFi tiskárna (AirPrint / Android / PC)',
-      badge: platformInfo.platform === 'ios' ? 'Výchozí pro iOS' : undefined,
       desc: 'Standardní tisk přes dialog operačního systému (bez instalace doplňků).',
     },
     {
@@ -302,7 +363,7 @@ export function PrinterModal({
                   {printerState.deviceName || 'WiFi tiskárna není nakonfigurována'}
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  Režim tisku se ukládá zvlášť pro toto zařízení; IP adresa tiskárny se sdílí v účtu.
+                  U režimu Epson ePOS-Print se nastavení sdílí automaticky na PC, iOS i Android.
                 </p>
                 {printerState.lastError && (
                   <p className="mt-0.5 text-xs text-rose-700">{printerState.lastError}</p>
@@ -314,7 +375,7 @@ export function PrinterModal({
           {/* Mode Selection */}
           <div className="space-y-2">
             <div className="text-xs font-semibold text-slate-700">
-              Způsob tisku na tomto zařízení
+              Způsob komunikace s Wi-Fi tiskárnou
             </div>
             {modeOptions.map((opt) => (
               <label
@@ -351,15 +412,21 @@ export function PrinterModal({
             ))}
           </div>
 
-          {/* Printer IP & Port inputs (used by Bridge, TCP, or Auto on PC/iOS) */}
+          {/* Printer IP & optional Port inputs */}
           {needsIpFields && (
-            <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-[#f9fafb] p-3.5 sm:grid-cols-[1fr_110px]">
+            <div
+              className={`grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-[#f9fafb] p-3.5 ${
+                needsTcpPortField ? 'sm:grid-cols-[1fr_110px]' : ''
+              }`}
+            >
               <div>
                 <label
                   htmlFor="wifi-printer-host"
                   className="mb-1 block text-xs font-medium text-slate-700"
                 >
-                  IP adresa WiFi tiskárny v síti {deviceMode !== 'auto' ? '*' : ''}
+                  {isEpsonEpos
+                    ? 'IP adresa tiskárny Epson TM-P20II v Wi-Fi síti *'
+                    : `IP adresa WiFi tiskárny v síti ${deviceMode !== 'auto' ? '*' : ''}`}
                 </label>
                 <input
                   id="wifi-printer-host"
@@ -383,33 +450,126 @@ export function PrinterModal({
                 )}
               </div>
 
-              <div>
-                <label
-                  htmlFor="wifi-printer-port"
-                  className="mb-1 block text-xs font-medium text-slate-700"
-                >
-                  Port
-                </label>
-                <input
-                  id="wifi-printer-port"
-                  type="text"
-                  inputMode="numeric"
-                  aria-invalid={Boolean(fieldErrors.port)}
-                  placeholder="9100"
-                  value={portStr}
-                  onChange={(e) => {
-                    setPortStr(e.target.value);
-                    if (fieldErrors.port) setFieldErrors((p) => ({ ...p, port: undefined }));
-                  }}
-                  className={fieldControlClass(
-                    Boolean(fieldErrors.port),
-                    'w-full rounded-xl border px-3 py-2.5 font-mono text-sm focus:outline-none'
+              {needsTcpPortField && (
+                <div>
+                  <label
+                    htmlFor="wifi-printer-port"
+                    className="mb-1 block text-xs font-medium text-slate-700"
+                  >
+                    Port
+                  </label>
+                  <input
+                    id="wifi-printer-port"
+                    type="text"
+                    inputMode="numeric"
+                    aria-invalid={Boolean(fieldErrors.port)}
+                    placeholder="9100"
+                    value={portStr}
+                    onChange={(e) => {
+                      setPortStr(e.target.value);
+                      if (fieldErrors.port) setFieldErrors((p) => ({ ...p, port: undefined }));
+                    }}
+                    className={fieldControlClass(
+                      Boolean(fieldErrors.port),
+                      'w-full rounded-xl border px-3 py-2.5 font-mono text-sm focus:outline-none'
+                    )}
+                  />
+                  {fieldErrors.port && (
+                    <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                      {fieldErrors.port}
+                    </p>
                   )}
-                />
-                {fieldErrors.port && (
-                  <p role="alert" className="mt-1 text-xs font-medium text-rose-700">
-                    {fieldErrors.port}
-                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Epson TM-P20II (111) ePOS-Print Configuration & 1-Time Setup Guide */}
+          {isEpsonEpos && (
+            <div className="space-y-3 rounded-xl border border-teal-200 bg-teal-50/40 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-900">
+                  Epson TM-P20II (111) — přímý ePOS-Print přes Wi-Fi
+                </span>
+                <span className="rounded bg-white px-2 py-0.5 text-[10px] font-semibold text-teal-800 border border-teal-200">
+                  58 mm · ruční odtrh
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="epos-protocol"
+                    className="mb-1 block text-[11px] font-medium text-slate-700"
+                  >
+                    Protokol spojení
+                  </label>
+                  <select
+                    id="epos-protocol"
+                    value={eposProtocol}
+                    onChange={(e) => setEposProtocol(e.target.value as EpsonEposProtocol)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-teal-700 focus:outline-none"
+                  >
+                    <option value="auto">Automaticky (HTTPS v cloudu)</option>
+                    <option value="https">HTTPS (port 443 — doporučeno)</option>
+                    <option value="http">HTTP (port 80 — jen lokální HTTP)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="epos-device-id"
+                    className="mb-1 block text-[11px] font-medium text-slate-700"
+                  >
+                    ID zařízení (Device ID)
+                  </label>
+                  <input
+                    id="epos-device-id"
+                    type="text"
+                    value={eposDeviceId}
+                    onChange={(e) => setEposDeviceId(e.target.value)}
+                    placeholder={DEFAULT_EPSON_EPOS_DEVICE_ID}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {customer.paperWidth !== 58 && (
+                <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-teal-200 bg-white px-3 py-2 text-xs text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={setPaper58ForEpson}
+                    onChange={(e) => setSetPaper58ForEpson(e.target.checked)}
+                    className="h-4 w-4 rounded text-teal-700 focus:ring-teal-700"
+                  />
+                  <span>
+                    Automaticky přepnout šířku papíru z 80 mm na <strong>58 mm</strong> (rozměr role TM-P20II)
+                  </span>
+                </label>
+              )}
+
+              <div className="space-y-2 border-t border-teal-200/70 pt-2.5 text-[11px] leading-relaxed text-slate-700">
+                <div className="font-semibold text-slate-900">
+                  Jednorázové nastavení tiskárny Epson TM-P20II:
+                </div>
+                <p>
+                  1. V Epson WebConfig (přihlášení <code className="rounded bg-white px-1 font-mono text-slate-900">admin</code> / heslo je sériové číslo S/N na štítku tiskárny) zapněte <strong>ePOS-Print</strong> a nastavte <strong>CORS</strong> na <code className="rounded bg-white px-1 font-mono text-slate-900">*</code>, poté tiskárnu restartujte.
+                  <br />
+                  2. Na každém zařízení (PC, iPhone/iPad, Android) jednou otevřete adresu tiskárny níže a potvrďte její SSL certifikát (<em>Rozšířené → Pokračovat</em>).
+                  <br />
+                  3. Poté klikněte na <strong>Zkušební tisk</strong> – účtenky odcházejí přímo na Wi-Fi bez potvrzování a papír se posune za odtrhovací lištu.
+                </p>
+
+                {eposPreviewEndpoint && (
+                  <a
+                    href={`${eposPreviewEndpoint.baseUrl}/`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-teal-700 bg-white px-3 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Otevřít WebConfig / povolit SSL ({eposPreviewEndpoint.baseUrl})</span>
+                  </a>
                 )}
               </div>
             </div>

@@ -5,6 +5,7 @@ import type {
   DeviceWifiPrinterMode,
   DiacriticsMode,
   EffectiveWifiPrinterMode,
+  EpsonEposProtocol,
   PrinterConnectionState,
   ReceiptDetail,
   WifiPrinterMode,
@@ -21,6 +22,7 @@ import { localizeErrorMessage } from './validation';
 
 const DEVICE_PRINTER_STORAGE_KEY = 'trhkasa_device_printer_v1';
 export const DEFAULT_LOCAL_BRIDGE_URL = 'http://127.0.0.1:19100';
+export const DEFAULT_EPSON_EPOS_DEVICE_ID = 'local_printer';
 
 const CP852_MAP: Record<string, number> = {
   Á: 0xb5,
@@ -102,11 +104,14 @@ export function detectClientPlatform(): ClientPlatformInfo {
 export interface DevicePrinterConfig {
   mode: DeviceWifiPrinterMode;
   bridgeUrl: string;
+  eposProtocol: EpsonEposProtocol;
+  eposDeviceId: string;
   configured: boolean;
 }
 
 const VALID_DEVICE_MODES = new Set<DeviceWifiPrinterMode>([
   'auto',
+  'epson_epos',
   'bridge',
   'rawbt',
   'tcp',
@@ -114,9 +119,16 @@ const VALID_DEVICE_MODES = new Set<DeviceWifiPrinterMode>([
   'virtual',
 ]);
 
+const VALID_EPOS_PROTOCOLS = new Set<EpsonEposProtocol>(['auto', 'https', 'http']);
+
 export function normalizeBridgeUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
   return trimmed || DEFAULT_LOCAL_BRIDGE_URL;
+}
+
+export function normalizeEposDeviceId(raw?: string): string {
+  const cleaned = (raw || '').trim().replace(/[^a-zA-Z0-9._-]/g, '');
+  return cleaned || DEFAULT_EPSON_EPOS_DEVICE_ID;
 }
 
 export function isLoopbackBridgeUrl(raw: string): boolean {
@@ -130,14 +142,19 @@ export function isLoopbackBridgeUrl(raw: string): boolean {
 }
 
 export function getDevicePrinterConfig(): DevicePrinterConfig {
+  const fallback: DevicePrinterConfig = {
+    mode: 'auto',
+    bridgeUrl: DEFAULT_LOCAL_BRIDGE_URL,
+    eposProtocol: 'auto',
+    eposDeviceId: DEFAULT_EPSON_EPOS_DEVICE_ID,
+    configured: false,
+  };
   if (typeof window === 'undefined') {
-    return { mode: 'auto', bridgeUrl: DEFAULT_LOCAL_BRIDGE_URL, configured: false };
+    return fallback;
   }
   try {
     const raw = window.localStorage.getItem(DEVICE_PRINTER_STORAGE_KEY);
-    if (!raw) {
-      return { mode: 'auto', bridgeUrl: DEFAULT_LOCAL_BRIDGE_URL, configured: false };
-    }
+    if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<DevicePrinterConfig>;
     const mode: DeviceWifiPrinterMode =
       parsed.mode && VALID_DEVICE_MODES.has(parsed.mode) ? parsed.mode : 'auto';
@@ -145,23 +162,36 @@ export function getDevicePrinterConfig(): DevicePrinterConfig {
       typeof parsed.bridgeUrl === 'string' && parsed.bridgeUrl.trim()
         ? normalizeBridgeUrl(parsed.bridgeUrl)
         : DEFAULT_LOCAL_BRIDGE_URL;
-    return { mode, bridgeUrl, configured: true };
+    const eposProtocol: EpsonEposProtocol =
+      parsed.eposProtocol && VALID_EPOS_PROTOCOLS.has(parsed.eposProtocol)
+        ? parsed.eposProtocol
+        : 'auto';
+    const eposDeviceId = normalizeEposDeviceId(parsed.eposDeviceId);
+    return { mode, bridgeUrl, eposProtocol, eposDeviceId, configured: true };
   } catch {
-    return { mode: 'auto', bridgeUrl: DEFAULT_LOCAL_BRIDGE_URL, configured: false };
+    return fallback;
   }
 }
 
 export function saveDevicePrinterConfig(cfg: {
   mode: DeviceWifiPrinterMode;
   bridgeUrl: string;
+  eposProtocol?: EpsonEposProtocol;
+  eposDeviceId?: string;
 }): void {
   if (typeof window === 'undefined') return;
   try {
+    const current = getDevicePrinterConfig();
     window.localStorage.setItem(
       DEVICE_PRINTER_STORAGE_KEY,
       JSON.stringify({
         mode: VALID_DEVICE_MODES.has(cfg.mode) ? cfg.mode : 'auto',
         bridgeUrl: normalizeBridgeUrl(cfg.bridgeUrl),
+        eposProtocol:
+          cfg.eposProtocol && VALID_EPOS_PROTOCOLS.has(cfg.eposProtocol)
+            ? cfg.eposProtocol
+            : current.eposProtocol,
+        eposDeviceId: normalizeEposDeviceId(cfg.eposDeviceId ?? current.eposDeviceId),
       })
     );
   } catch {
@@ -180,6 +210,7 @@ export function resolveEffectivePrinterMode(params: {
   const { deviceMode, configuredOnDevice, platform, host, bridgeUrl, accountMode } = params;
 
   if (!configuredOnDevice) {
+    if (accountMode === 'epson_epos') return 'epson_epos';
     if (accountMode === 'virtual') return 'virtual';
     if (accountMode === 'tcp') return 'tcp';
     return 'browser';
@@ -187,6 +218,10 @@ export function resolveEffectivePrinterMode(params: {
 
   if (deviceMode !== 'auto') {
     return deviceMode;
+  }
+
+  if (accountMode === 'epson_epos' && host.trim()) {
+    return 'epson_epos';
   }
 
   if (platform === 'android') {
@@ -203,7 +238,7 @@ export function resolveEffectivePrinterMode(params: {
 }
 
 export function toAccountPrinterMode(mode: DeviceWifiPrinterMode): WifiPrinterMode {
-  if (mode === 'tcp' || mode === 'virtual') return mode;
+  if (mode === 'epson_epos' || mode === 'tcp' || mode === 'virtual') return mode;
   return 'browser';
 }
 
@@ -318,7 +353,12 @@ export class EscPosBuilder {
   }
 }
 
-export function buildReceiptEscPos(receipt: ReceiptDetail, customer: CustomerProfile): Uint8Array {
+export function buildReceiptEscPos(
+  receipt: ReceiptDetail,
+  customer: CustomerProfile,
+  opts?: { includeCut?: boolean }
+): Uint8Array {
+  const includeCut = opts?.includeCut ?? true;
   const b = new EscPosBuilder(customer.paperWidth, customer.diacriticsMode);
   b.init();
 
@@ -427,23 +467,30 @@ export function buildReceiptEscPos(receipt: ReceiptDetail, customer: CustomerPro
     b.align('center').line(customer.receiptFooter);
   }
 
-  b.feed(4).cut();
+  b.feed(includeCut ? 4 : 5);
+  if (includeCut) {
+    b.cut();
+  }
   return b.build();
 }
 
-export function buildDailyReportEscPos(params: {
-  customer: CustomerProfile;
-  dateLabel: string;
-  count: number;
-  stornoCount: number;
-  totalNet: number;
-  cashTotal: number;
-  qrTotal: number;
-  cardTotal: number;
-  eetImmediate: number;
-  eetDelayed: number;
-  pendingEet: number;
-}): Uint8Array {
+export function buildDailyReportEscPos(
+  params: {
+    customer: CustomerProfile;
+    dateLabel: string;
+    count: number;
+    stornoCount: number;
+    totalNet: number;
+    cashTotal: number;
+    qrTotal: number;
+    cardTotal: number;
+    eetImmediate: number;
+    eetDelayed: number;
+    pendingEet: number;
+  },
+  opts?: { includeCut?: boolean }
+): Uint8Array {
+  const includeCut = opts?.includeCut ?? true;
   const b = new EscPosBuilder(params.customer.paperWidth, params.customer.diacriticsMode);
   b.init()
     .align('center')
@@ -475,8 +522,10 @@ export function buildDailyReportEscPos(params: {
     .row('CELKEM TRZBA:', `${params.totalNet.toFixed(2)} Kc`)
     .doubleHeight(false)
     .bold(false)
-    .feed(4)
-    .cut();
+    .feed(includeCut ? 4 : 5);
+  if (includeCut) {
+    b.cut();
+  }
   return b.build();
 }
 
@@ -484,8 +533,10 @@ export function buildTestSlipEscPos(
   customer: CustomerProfile,
   host: string,
   port: number,
-  channelLabel: string
+  channelLabel: string,
+  opts?: { includeCut?: boolean }
 ): Uint8Array {
+  const includeCut = opts?.includeCut ?? true;
   const b = new EscPosBuilder(customer.paperWidth, customer.diacriticsMode);
   b.init()
     .align('center')
@@ -499,7 +550,7 @@ export function buildTestSlipEscPos(
     .align('left')
     .line(`Rezim: ${channelLabel}`);
   if (host.trim()) {
-    b.line(`Tiskarna: ${host.trim()}:${port}`);
+    b.line(port > 0 ? `Tiskarna: ${host.trim()}:${port}` : `Tiskarna: ${host.trim()}`);
   }
   b.line(`Sirka papiru: ${customer.paperWidth} mm`)
     .line(`Cas: ${formatDateTimeCs(new Date().toISOString())}`)
@@ -507,8 +558,10 @@ export function buildTestSlipEscPos(
     .qrCode(`TRHKASA|WIFI-TEST|${Date.now()}`, 5)
     .align('center')
     .line('WiFi tiskarna je pripravena.')
-    .feed(4)
-    .cut();
+    .feed(includeCut ? 4 : 5);
+  if (includeCut) {
+    b.cut();
+  }
   return b.build();
 }
 
@@ -518,6 +571,228 @@ function bytesToBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(bytes[i]);
   }
   return btoa(binary);
+}
+
+export function bytesToHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+export function resolveEpsonEposEndpoint(params: {
+  host: string;
+  port?: number;
+  protocol?: EpsonEposProtocol;
+  deviceId?: string;
+  timeoutMs?: number;
+}): {
+  url: string;
+  baseUrl: string;
+  protocol: 'https' | 'http';
+  host: string;
+  port: number;
+  deviceId: string;
+} {
+  const cleanHost = params.host
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '');
+  const isHttpsPage =
+    typeof window !== 'undefined' && window.location?.protocol === 'https:';
+  const resolvedProtocol: 'https' | 'http' =
+    params.protocol === 'https'
+      ? 'https'
+      : params.protocol === 'http'
+        ? 'http'
+        : isHttpsPage
+          ? 'https'
+          : 'http';
+
+  const rawPort = params.port ? Math.round(Number(params.port)) : 0;
+  // Ignore legacy raw-TCP port 9100 so switching to Epson ePOS uses standard HTTPS (443) / HTTP (80)
+  const effectivePort =
+    Number.isFinite(rawPort) && rawPort >= 1 && rawPort <= 65535 && rawPort !== 9100
+      ? rawPort
+      : resolvedProtocol === 'https'
+        ? 443
+        : 80;
+
+  const isDefaultPort =
+    (resolvedProtocol === 'https' && effectivePort === 443) ||
+    (resolvedProtocol === 'http' && effectivePort === 80);
+  const portSuffix = isDefaultPort ? '' : `:${effectivePort}`;
+  const baseUrl = `${resolvedProtocol}://${cleanHost}${portSuffix}`;
+  const deviceId = normalizeEposDeviceId(params.deviceId);
+  const timeoutMs = params.timeoutMs ?? 10000;
+  const url = `${baseUrl}/cgi-bin/epos/service.cgi?devid=${encodeURIComponent(
+    deviceId
+  )}&timeout=${timeoutMs}`;
+
+  return {
+    url,
+    baseUrl,
+    protocol: resolvedProtocol,
+    host: cleanHost,
+    port: effectivePort,
+    deviceId,
+  };
+}
+
+export function buildEpsonEposSoapEnvelope(
+  escPosBytes: Uint8Array,
+  deviceId = DEFAULT_EPSON_EPOS_DEVICE_ID,
+  timeoutMs = 10000
+): string {
+  const safeDevId = normalizeEposDeviceId(deviceId);
+  const hexCommand = bytesToHex(escPosBytes);
+  return [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">',
+    '  <s:Header>',
+    '    <parameter xmlns="http://www.epson-pos.com/schemas/2011/03/epos-print">',
+    `      <devid>${safeDevId}</devid>`,
+    `      <timeout>${timeoutMs}</timeout>`,
+    '    </parameter>',
+    '  </s:Header>',
+    '  <s:Body>',
+    '    <epos-print xmlns="http://www.epson-pos.com/schemas/2011/03/epos-print">',
+    `      <command>${hexCommand}</command>`,
+    '    </epos-print>',
+    '  </s:Body>',
+    '</s:Envelope>',
+  ].join('\n');
+}
+
+const EPSON_ERROR_MESSAGES_CS: Record<string, string> = {
+  EPTR_COVER_OPEN: 'Kryt tiskárny Epson je otevřený. Zavřete jej a zkuste tisk znovu.',
+  EPTR_REC_EMPTY: 'V tiskárně Epson došel papír. Vložte novou 58mm roli.',
+  EPTR_OFF_LINE: 'Tiskárna Epson je offline nebo vypnutá.',
+  EPTR_BATTERY_LOW: 'Baterie tiskárny Epson TM-P20II je vybitá.',
+  EPTR_MECHANICAL: 'Mechanická chyba tiskárny Epson. Zkontrolujte vložení papíru.',
+  EPTR_UNRECOVERABLE: 'Chyba tiskárny Epson – vypněte a znovu zapněte tiskárnu.',
+  EPTR_CUTTER: 'Tiskárna nepodporuje automatický odstřih papíru.',
+  DeviceNotFound: 'Zařízení „local_printer“ nebylo nalezeno. Zkontrolujte ID zařízení v Epson WebConfig.',
+  EX_TIMEOUT: 'Tiskárna Epson neodpověděla v časovém limitu (10 s).',
+  EX_BADPORT: 'Tiskárna Epson není připravena na ePOS-Print rozhraní.',
+  SchemaError: 'Tiskárna Epson odmítla formát tiskových dat (SchemaError).',
+  PrintSystemError: 'Interní chyba tiskového systému Epson.',
+};
+
+export function parseEpsonEposResponse(xml: string): {
+  ok: boolean;
+  code?: string;
+  message: string;
+} {
+  const successMatch = xml.match(/<[^>]*response\b[^>]*\bsuccess\s*=\s*["'](true|false)["']/i);
+  const codeMatch = xml.match(/<[^>]*response\b[^>]*\bcode\s*=\s*["']([^"']*)["']/i);
+  const code = codeMatch?.[1]?.trim() || '';
+
+  if (successMatch && successMatch[1].toLowerCase() === 'true') {
+    return { ok: true, message: 'Vytištěno přímo přes Epson ePOS-Print Wi-Fi.' };
+  }
+
+  if (code) {
+    const translated = EPSON_ERROR_MESSAGES_CS[code];
+    return {
+      ok: false,
+      code,
+      message: translated || `Tiskárna Epson vrátila chybu: ${code}.`,
+    };
+  }
+
+  // Some Epson firmware versions return empty 200 OK if command accepted
+  if (!successMatch && xml.trim().length === 0) {
+    return { ok: true, message: 'Odesláno do tiskárny Epson přes Wi-Fi.' };
+  }
+
+  return {
+    ok: false,
+    message: 'Tiskárna Epson vrátila neočekávanou odpověď. Zkontrolujte zapnutý ePOS-Print v WebConfig.',
+  };
+}
+
+export async function printEscPosViaEpsonEpos(params: {
+  host: string;
+  port?: number;
+  protocol?: EpsonEposProtocol;
+  deviceId?: string;
+  bytes: Uint8Array;
+}): Promise<{ ok: boolean; message: string }> {
+  if (!params.host.trim()) {
+    return {
+      ok: false,
+      message: 'Zadejte IP adresu tiskárny Epson TM-P20II v místní Wi-Fi síti (např. 192.168.1.50).',
+    };
+  }
+
+  const endpoint = resolveEpsonEposEndpoint({
+    host: params.host,
+    port: params.port,
+    protocol: params.protocol,
+    deviceId: params.deviceId,
+    timeoutMs: 10000,
+  });
+
+  const soapBody = buildEpsonEposSoapEnvelope(params.bytes, endpoint.deviceId, 10000);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 11000);
+
+  try {
+    const res = await fetch(endpoint.url, {
+      method: 'POST',
+      mode: 'cors',
+      headers: {
+        'Content-Type': 'text/xml; charset=utf-8',
+        SOAPAction: '""',
+        'If-Modified-Since': 'Thu, 01 Jan 1970 00:00:00 GMT',
+      },
+      body: soapBody,
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+
+    const text = await res.text().catch(() => '');
+    if (res.status === 404 || res.status === 405) {
+      return {
+        ok: false,
+        message: `Tiskárna ${endpoint.host} vrátila HTTP ${res.status}. V Epson WebConfig (${endpoint.baseUrl}/) zapněte ePOS-Print a nastavte CORS (Access-Control-Allow-Origin) na *.`,
+      };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        message: `Tiskárna Epson (${endpoint.host}) vrátila chybu HTTP ${res.status}.`,
+      };
+    }
+
+    const parsed = parseEpsonEposResponse(text);
+    if (parsed.ok) {
+      return {
+        ok: true,
+        message: `Vytištěno přímo na Epson TM-P20II (${endpoint.host}, ${params.bytes.length} B).`,
+      };
+    }
+    return parsed;
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    if (isAbort) {
+      return {
+        ok: false,
+        message: `Tiskárna Epson (${endpoint.host}) neodpověděla do 11 s. Zkontrolujte, že je zapnutá a ve stejné Wi-Fi síti.`,
+      };
+    }
+    if (endpoint.protocol === 'https') {
+      return {
+        ok: false,
+        message: `Nepodařilo se spojit s Epson (${endpoint.baseUrl}). Na tomto zařízení nejprve jednou otevřete ${endpoint.baseUrl}/ a potvrďte SSL certifikát tiskárny, a v Epson WebConfig zkontrolujte zapnutý ePOS-Print + CORS (*).`,
+      };
+    }
+    return {
+      ok: false,
+      message: `Nepodařilo se spojit s Epson (${endpoint.baseUrl}). Zkontrolujte stejnou Wi-Fi síť, zapnutý ePOS-Print a CORS (*) v Epson WebConfig.`,
+    };
+  }
 }
 
 export function printEscPosViaRawBt(bytes: Uint8Array): { ok: boolean; message: string } {
@@ -783,6 +1058,8 @@ export function deriveWifiPrinterState(
       effectiveMode: 'browser',
       platform: platformInfo.platform,
       bridgeUrl: deviceCfg.bridgeUrl,
+      eposProtocol: deviceCfg.eposProtocol,
+      eposDeviceId: deviceCfg.eposDeviceId,
       host: '',
       port: 9100,
       deviceName: null,
@@ -808,10 +1085,28 @@ export function deriveWifiPrinterState(
     effectiveMode,
     platform: platformInfo.platform,
     bridgeUrl: deviceCfg.bridgeUrl,
+    eposProtocol: deviceCfg.eposProtocol,
+    eposDeviceId: deviceCfg.eposDeviceId,
     host: host.trim(),
     port,
     lastError,
   };
+
+  if (effectiveMode === 'epson_epos') {
+    if (!host.trim()) {
+      return {
+        ...base,
+        status: 'disconnected',
+        deviceName: null,
+        lastError: lastError ?? 'Není zadána IP adresa tiskárny Epson TM-P20II.',
+      };
+    }
+    return {
+      ...base,
+      status: lastError ? 'error' : 'connected',
+      deviceName: `Epson ePOS WiFi (${host.trim()} · ${customer.paperWidth} mm)`,
+    };
+  }
 
   if (effectiveMode === 'virtual') {
     return {
@@ -1180,6 +1475,26 @@ export async function printReceiptOnWifi(
   const state = deriveWifiPrinterState(customer);
   const mode = state.effectiveMode;
 
+  if (mode === 'epson_epos') {
+    const bytes = buildReceiptEscPos(receipt, customer, { includeCut: false });
+    const res = await printEscPosViaEpsonEpos({
+      host: state.host,
+      port: state.port,
+      protocol: state.eposProtocol,
+      deviceId: state.eposDeviceId,
+      bytes,
+    });
+    if (res.ok) {
+      await apiClient.markReceiptPrinted(receipt.id).catch(() => undefined);
+      return {
+        ok: true,
+        printedAt: new Date().toISOString(),
+        message: `Účtenka ${receipt.receiptNumber}: ${res.message}`,
+      };
+    }
+    return res;
+  }
+
   if (mode === 'virtual') {
     await new Promise((resolve) => window.setTimeout(resolve, 200));
     await apiClient.markReceiptPrinted(receipt.id).catch(() => undefined);
@@ -1268,6 +1583,17 @@ export async function printDailyReportOnWifi(params: {
   const state = deriveWifiPrinterState(params.customer);
   const mode = state.effectiveMode;
 
+  if (mode === 'epson_epos') {
+    const bytes = buildDailyReportEscPos(params, { includeCut: false });
+    return printEscPosViaEpsonEpos({
+      host: state.host,
+      port: state.port,
+      protocol: state.eposProtocol,
+      deviceId: state.eposDeviceId,
+      bytes,
+    });
+  }
+
   if (mode === 'virtual') {
     await new Promise((resolve) => window.setTimeout(resolve, 200));
     return { ok: true, message: 'Denní uzávěrka odeslána do virtuální WiFi tiskárny.' };
@@ -1319,6 +1645,9 @@ export async function testWifiPrinter(
     host?: string;
     port?: number;
     bridgeUrl?: string;
+    eposProtocol?: EpsonEposProtocol;
+    eposDeviceId?: string;
+    paperWidth?: 58 | 80;
   }
 ): Promise<{ ok: boolean; message: string }> {
   const platformInfo = detectClientPlatform();
@@ -1326,6 +1655,11 @@ export async function testWifiPrinter(
   const host = override?.host ?? customer.wifiPrinterHost ?? '';
   const port = override?.port ?? customer.wifiPrinterPort ?? 9100;
   const bridgeUrl = normalizeBridgeUrl(override?.bridgeUrl ?? deviceCfg.bridgeUrl);
+  const eposProtocol = override?.eposProtocol ?? deviceCfg.eposProtocol;
+  const eposDeviceId = normalizeEposDeviceId(override?.eposDeviceId ?? deviceCfg.eposDeviceId);
+  const effectiveCustomer: CustomerProfile = override?.paperWidth
+    ? { ...customer, paperWidth: override.paperWidth }
+    : customer;
   const requestedMode = override?.deviceMode ?? deviceCfg.mode;
   const effectiveMode = resolveEffectivePrinterMode({
     deviceMode: requestedMode,
@@ -1336,18 +1670,41 @@ export async function testWifiPrinter(
     accountMode: customer.wifiPrinterMode || 'browser',
   });
 
+  if (effectiveMode === 'epson_epos') {
+    const endpoint = resolveEpsonEposEndpoint({
+      host,
+      port,
+      protocol: eposProtocol,
+      deviceId: eposDeviceId,
+    });
+    const bytes = buildTestSlipEscPos(
+      effectiveCustomer,
+      endpoint.host,
+      endpoint.port === 443 || endpoint.port === 80 ? 0 : endpoint.port,
+      'Epson ePOS WiFi (TM-P20II)',
+      { includeCut: false }
+    );
+    return printEscPosViaEpsonEpos({
+      host,
+      port,
+      protocol: eposProtocol,
+      deviceId: eposDeviceId,
+      bytes,
+    });
+  }
+
   if (effectiveMode === 'virtual') {
     await new Promise((resolve) => window.setTimeout(resolve, 200));
     return { ok: true, message: 'Zkušební lístek odeslán do virtuální WiFi tiskárny.' };
   }
 
   if (effectiveMode === 'rawbt') {
-    const bytes = buildTestSlipEscPos(customer, host, port, 'Android RawBT');
+    const bytes = buildTestSlipEscPos(effectiveCustomer, host, port, 'Android RawBT');
     return printEscPosViaRawBt(bytes);
   }
 
   if (effectiveMode === 'bridge') {
-    const bytes = buildTestSlipEscPos(customer, host, port, 'Lokalni mustek');
+    const bytes = buildTestSlipEscPos(effectiveCustomer, host, port, 'Lokalni mustek');
     return printEscPosViaLocalBridge({
       bridgeUrl,
       host,

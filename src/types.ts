@@ -12,11 +12,20 @@ export type PaperWidth = 58 | 80;
 
 export type DiacriticsMode = 'ascii' | 'cp852' | 'utf8';
 
-export type WifiPrinterMode = 'browser' | 'tcp' | 'virtual';
+export type WifiPrinterMode = 'browser' | 'tcp' | 'virtual' | 'epson_epos';
 
 export type ClientPlatform = 'android' | 'ios' | 'desktop';
 
-export type DeviceWifiPrinterMode = 'auto' | 'bridge' | 'rawbt' | 'tcp' | 'browser' | 'virtual';
+export type EpsonEposProtocol = 'auto' | 'https' | 'http';
+
+export type DeviceWifiPrinterMode =
+  | 'auto'
+  | 'epson_epos'
+  | 'bridge'
+  | 'rawbt'
+  | 'tcp'
+  | 'browser'
+  | 'virtual';
 
 export type EffectiveWifiPrinterMode = Exclude<DeviceWifiPrinterMode, 'auto'>;
 
@@ -311,6 +320,8 @@ export interface PrinterConnectionState {
   effectiveMode: EffectiveWifiPrinterMode;
   platform: ClientPlatform;
   bridgeUrl: string;
+  eposProtocol: EpsonEposProtocol;
+  eposDeviceId: string;
   host: string;
   port: number;
   deviceName: string | null;

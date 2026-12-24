@@ -305,6 +305,7 @@ export default function App() {
       wifiPrinterPort: number;
       deviceMode: DeviceWifiPrinterMode;
       bridgeUrl: string;
+      paperWidth?: 58 | 80;
     }) => {
       setPrinterLastError(null);
       setDevicePrinterRevision((r) => r + 1);
@@ -312,6 +313,7 @@ export default function App() {
         wifiPrinterMode: patch.wifiPrinterMode,
         wifiPrinterHost: patch.wifiPrinterHost,
         wifiPrinterPort: patch.wifiPrinterPort,
+        ...(patch.paperWidth ? { paperWidth: patch.paperWidth } : {}),
       });
     },
     [handleSaveSettings]
@@ -695,17 +697,19 @@ export default function App() {
             >
               <Wifi className="h-3.5 w-3.5 shrink-0" />
               <span>
-                {printerState.effectiveMode === 'bridge' && printerState.host
-                  ? `Můstek ${printerState.host}`
-                  : printerState.effectiveMode === 'rawbt'
-                    ? 'RawBT (tichý)'
-                    : printerState.effectiveMode === 'tcp' && printerState.host
-                      ? `WiFi ${printerState.host}`
-                      : printerState.status === 'virtual'
-                        ? 'Virtuální WiFi'
-                        : isPrinterReady
-                          ? 'WiFi tiskárna'
-                          : 'Nastavit WiFi'}
+                {printerState.effectiveMode === 'epson_epos' && printerState.host
+                  ? `Epson ${printerState.host}`
+                  : printerState.effectiveMode === 'bridge' && printerState.host
+                    ? `Můstek ${printerState.host}`
+                    : printerState.effectiveMode === 'rawbt'
+                      ? 'RawBT (tichý)'
+                      : printerState.effectiveMode === 'tcp' && printerState.host
+                        ? `WiFi ${printerState.host}`
+                        : printerState.status === 'virtual'
+                          ? 'Virtuální WiFi'
+                          : isPrinterReady
+                            ? 'WiFi tiskárna'
+                            : 'Nastavit WiFi'}
               </span>
             </button>
           </div>
