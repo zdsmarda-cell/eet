@@ -124,6 +124,9 @@ export default function App() {
   } | null>(null);
 
   const [selectedReceipt, setSelectedReceipt] = useState<ReceiptDetail | null>(null);
+  const [selectedReceiptViewMode, setSelectedReceiptViewMode] = useState<'both' | 'offline' | 'eet'>(
+    'both'
+  );
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
   const [printerLastError, setPrinterLastError] = useState<string | null>(null);
   const [devicePrinterRevision, setDevicePrinterRevision] = useState(0);
@@ -203,6 +206,16 @@ export default function App() {
               clientOfflineId: entry.clientOfflineId,
               offlineCreatedAt: entry.createdAt,
               printedAt: entry.receipt.printedAt,
+              offlineSnapshot: {
+                receiptNumber: entry.receipt.receiptNumber,
+                createdAt: entry.receipt.createdAt,
+                printedAt: entry.receipt.printedAt,
+                bkp: entry.receipt.eet.bkp,
+                pkp: entry.receipt.eet.pkp,
+                eetMode: entry.receipt.eet.mode,
+                eetEnvironment: entry.receipt.eet.environment,
+                source: 'device_offline',
+              },
             });
             await removeOfflineReceipt(customer.id, entry.clientOfflineId);
             syncedCount += 1;
@@ -710,7 +723,8 @@ export default function App() {
   );
 
   const handleOpenReceiptById = useCallback(
-    async (receiptId: string) => {
+    async (receiptId: string, preferredView: 'both' | 'offline' | 'eet' = 'both') => {
+      setSelectedReceiptViewMode(preferredView);
       if (customer) {
         const offlineEntry = await getOfflineReceiptById(customer.id, receiptId);
         if (offlineEntry) {
@@ -1319,9 +1333,11 @@ export default function App() {
 
       {selectedReceipt && (
         <ThermalReceiptView
+          key={`${selectedReceipt.id}-${selectedReceiptViewMode}`}
           receipt={selectedReceipt}
           customer={customer}
           printerState={printerState}
+          initialOfflineView={selectedReceiptViewMode}
           onClose={() => setSelectedReceipt(null)}
           onReturnToPos={handleReturnToPosSale}
           onPrintWifi={handlePrintWifi}

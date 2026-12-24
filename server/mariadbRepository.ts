@@ -14,6 +14,8 @@ import type {
   EetEnvironmentFilter,
   EetMode,
   EetTransmissionLog,
+  OfflineReceiptSnapshot,
+  OfflineReceiptSnapshotSummary,
   PaymentMethod,
   ProductItem,
   ReceiptDetail,
@@ -255,6 +257,7 @@ const SCHEMA_STATEMENTS = [
     receipt_number VARCHAR(32) NOT NULL,
     variable_symbol VARCHAR(16) NULL,
     client_offline_id VARCHAR(64) NULL,
+    offline_snapshot_json MEDIUMTEXT NULL,
     created_at DATETIME(3) NOT NULL,
     sale_date DATE NOT NULL,
     sale_month CHAR(7) NOT NULL,
@@ -410,6 +413,9 @@ export class MariaDbRepository implements DataStore {
       );
       await conn.execute(
         'ALTER TABLE receipts ADD COLUMN IF NOT EXISTS client_offline_id VARCHAR(64) NULL AFTER variable_symbol'
+      );
+      await conn.execute(
+        'ALTER TABLE receipts ADD COLUMN IF NOT EXISTS offline_snapshot_json MEDIUMTEXT NULL AFTER client_offline_id'
       );
       try {
         await conn.execute(
@@ -1360,14 +1366,14 @@ export class MariaDbRepository implements DataStore {
       await conn.execute(
         `INSERT INTO receipts (
           id, customer_id, register_id, register_name, id_provoz, id_pokl,
-          receipt_number, variable_symbol, client_offline_id, created_at, sale_date, sale_month,
+          receipt_number, variable_symbol, client_offline_id, offline_snapshot_json, created_at, sale_date, sale_month,
           total_amount, is_summary_only, payment_method, cash_received, cash_change,
           is_vat_payer_snapshot, eet_requested, eet_status, eet_environment, eet_mode,
           eet_fik, eet_bkp, eet_pkp, eet_generated_offline_at, eet_sent_at,
           eet_attempts, eet_last_error, eet_xml_payload, eet_json_payload, eet_response_xml,
           is_storno, storno_of_receipt_number, stornoed_by_receipt_no,
           qr_payload, spayd_payload, printed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           receipt.id,
           customerId,
@@ -1378,6 +1384,7 @@ export class MariaDbRepository implements DataStore {
           receipt.receiptNumber,
           receipt.variableSymbol ?? null,
           receipt.clientOfflineId ?? null,
+          receipt.offlineSnapshot ? JSON.stringify(receipt.offlineSnapshot) : null,
           toMysqlDateTime(receipt.createdAt),
           receipt.saleDate,
           receipt.saleMonth,
@@ -1508,11 +1515,46 @@ export class MariaDbRepository implements DataStore {
       const rid = String(r.id);
       const items = itemsByReceipt.get(rid) ?? [];
       const isVatPayerSnapshot = Boolean(r.is_vat_payer_snapshot);
+      const parseOfflineSnapshot = (): OfflineReceiptSnapshot | undefined => {
+        if (r.offline_snapshot_json) {
+          try {
+            const parsed = JSON.parse(String(r.offline_snapshot_json)) as OfflineReceiptSnapshot;
+            if (parsed && typeof parsed.receiptNumber === 'string' && typeof parsed.createdAt === 'string') {
+              return parsed;
+            }
+          } catch {
+            // fallback below
+          }
+        }
+        const eetStatus = r.eet_status as EetDeliveryStatus;
+        const generatedOfflineAt = toIsoNullable(r.eet_generated_offline_at);
+        if (
+          Boolean(r.eet_requested) &&
+          (generatedOfflineAt ||
+            eetStatus === 'sent_delayed' ||
+            eetStatus === 'pending_offline' ||
+            eetStatus === 'expired_offline')
+        ) {
+          return {
+            receiptNumber: String(r.receipt_number),
+            createdAt: generatedOfflineAt ?? toIso(r.created_at),
+            ...(toIsoNullable(r.printed_at) ? { printedAt: toIsoNullable(r.printed_at) } : {}),
+            ...(r.eet_bkp ? { bkp: String(r.eet_bkp) } : {}),
+            ...(r.eet_pkp ? { pkp: String(r.eet_pkp) } : {}),
+            eetMode: (r.eet_mode === 'simplified' ? 'simplified' : 'regular') as EetMode,
+            eetEnvironment: (r.eet_environment === 'production' ? 'production' : 'playground') as EetEnvironment,
+            source: r.client_offline_id ? 'device_offline' : 'server_offline',
+          };
+        }
+        return undefined;
+      };
+      const offlineSnapshot = parseOfflineSnapshot();
       return {
         id: rid,
         receiptNumber: String(r.receipt_number),
         variableSymbol: r.variable_symbol ? String(r.variable_symbol) : undefined,
         clientOfflineId: r.client_offline_id ? String(r.client_offline_id) : undefined,
+        ...(offlineSnapshot ? { offlineSnapshot } : {}),
         createdAt: toIso(r.created_at),
         saleDate: toDateOnly(r.sale_date),
         saleMonth: String(r.sale_month),
@@ -1619,6 +1661,7 @@ export class MariaDbRepository implements DataStore {
          SET eet_status = ?, eet_environment = ?, eet_fik = ?, eet_bkp = ?, eet_pkp = ?,
              eet_generated_offline_at = ?, eet_sent_at = ?, eet_attempts = ?, eet_last_error = ?,
              eet_xml_payload = ?, eet_json_payload = ?, eet_response_xml = ?,
+             offline_snapshot_json = ?,
              stornoed_by_receipt_no = ?, qr_payload = ?, spayd_payload = ?,
              printed_at = ?
          WHERE id = ? AND customer_id = ?`,
@@ -1635,6 +1678,7 @@ export class MariaDbRepository implements DataStore {
           updated.eet.xmlPayload ?? null,
           updated.eet.jsonPayload ?? null,
           updated.eet.responseXml ?? null,
+          updated.offlineSnapshot ? JSON.stringify(updated.offlineSnapshot) : null,
           updated.stornoedByReceiptNumber ?? null,
           updated.qrPayload,
           updated.spaydPayload ?? null,
@@ -1961,9 +2005,10 @@ export class MariaDbRepository implements DataStore {
 
     const [rows] = await this.pool.query<RowDataPacket[]>(
       `SELECT
-        r.id, r.receipt_number, r.variable_symbol, r.created_at, DATE_FORMAT(r.sale_date, '%Y-%m-%d') AS sale_date_str,
+        r.id, r.receipt_number, r.variable_symbol, r.client_offline_id, r.offline_snapshot_json,
+        r.created_at, DATE_FORMAT(r.sale_date, '%Y-%m-%d') AS sale_date_str,
         r.register_name, r.id_pokl, r.total_amount, r.is_summary_only, r.payment_method,
-        r.eet_requested, r.eet_status, r.eet_environment, r.eet_fik,
+        r.eet_requested, r.eet_status, r.eet_environment, r.eet_fik, r.eet_bkp,
         r.eet_generated_offline_at, r.eet_sent_at, r.printed_at,
         r.is_storno, r.storno_of_receipt_number, r.stornoed_by_receipt_no,
         MAX(sr.created_at) AS stornoed_at,
@@ -1981,10 +2026,55 @@ export class MariaDbRepository implements DataStore {
       [...baseArgs, limitInt, offsetInt]
     );
 
-    const items: ReceiptListItem[] = rows.map((r) => ({
+    const items: ReceiptListItem[] = rows.map((r) => this.mapReceiptListRow(r));
+
+    return { items, total, hasMore: offsetInt + items.length < total };
+  }
+
+  private mapReceiptListRow(r: RowDataPacket): ReceiptListItem {
+    let offlineSnapshot: OfflineReceiptSnapshotSummary | undefined;
+    if (r.offline_snapshot_json) {
+      try {
+        const parsed = JSON.parse(String(r.offline_snapshot_json)) as OfflineReceiptSnapshot;
+        if (parsed && typeof parsed.receiptNumber === 'string' && typeof parsed.createdAt === 'string') {
+          offlineSnapshot = {
+            receiptNumber: parsed.receiptNumber,
+            createdAt: parsed.createdAt,
+            ...(parsed.printedAt ? { printedAt: parsed.printedAt } : {}),
+            ...(parsed.syncedToServerAt ? { syncedToServerAt: parsed.syncedToServerAt } : {}),
+            ...(parsed.bkp ? { bkp: parsed.bkp } : {}),
+            source: parsed.source,
+          };
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    const eetStatus = r.eet_status as EetDeliveryStatus;
+    const eetGeneratedOfflineAt = toIsoNullable(r.eet_generated_offline_at);
+    if (
+      !offlineSnapshot &&
+      Boolean(r.eet_requested) &&
+      (eetGeneratedOfflineAt ||
+        eetStatus === 'sent_delayed' ||
+        eetStatus === 'pending_offline' ||
+        eetStatus === 'expired_offline')
+    ) {
+      offlineSnapshot = {
+        receiptNumber: String(r.receipt_number),
+        createdAt: eetGeneratedOfflineAt ?? toIso(r.created_at),
+        ...(toIsoNullable(r.printed_at) ? { printedAt: toIsoNullable(r.printed_at) } : {}),
+        ...(r.eet_bkp ? { bkp: String(r.eet_bkp) } : {}),
+        source: r.client_offline_id ? 'device_offline' : 'server_offline',
+      };
+    }
+
+    return {
       id: String(r.id),
       receiptNumber: String(r.receipt_number),
       variableSymbol: r.variable_symbol ? String(r.variable_symbol) : undefined,
+      clientOfflineId: r.client_offline_id ? String(r.client_offline_id) : undefined,
+      ...(offlineSnapshot ? { offlineSnapshot } : {}),
       createdAt: toIso(r.created_at),
       saleDate: String(r.sale_date_str),
       registerName: String(r.register_name || r.id_pokl || ''),
@@ -1992,10 +2082,10 @@ export class MariaDbRepository implements DataStore {
       isSummaryOnly: Boolean(r.is_summary_only),
       paymentMethod: r.payment_method as PaymentMethod,
       eetRequested: Boolean(r.eet_requested),
-      eetStatus: r.eet_status as EetDeliveryStatus,
+      eetStatus,
       eetEnvironment: (r.eet_environment === 'production' ? 'production' : 'playground') as EetEnvironment,
       eetFik: r.eet_fik ? String(r.eet_fik) : undefined,
-      eetGeneratedOfflineAt: toIsoNullable(r.eet_generated_offline_at),
+      eetGeneratedOfflineAt,
       eetSentAt: toIsoNullable(r.eet_sent_at),
       isStorno: Boolean(r.is_storno),
       stornoOfReceiptNumber: r.storno_of_receipt_number ? String(r.storno_of_receipt_number) : undefined,
@@ -2006,9 +2096,7 @@ export class MariaDbRepository implements DataStore {
       itemsCount: Number(r.items_count || 0),
       itemsPreview: String(r.items_preview || ''),
       printedAt: toIsoNullable(r.printed_at),
-    }));
-
-    return { items, total, hasMore: offsetInt + items.length < total };
+    };
   }
 
   async listRecentReceipts(params: {
@@ -2042,9 +2130,10 @@ export class MariaDbRepository implements DataStore {
 
     const [rows] = await this.pool.query<RowDataPacket[]>(
       `SELECT
-        r.id, r.receipt_number, r.variable_symbol, r.created_at, DATE_FORMAT(r.sale_date, '%Y-%m-%d') AS sale_date_str,
+        r.id, r.receipt_number, r.variable_symbol, r.client_offline_id, r.offline_snapshot_json,
+        r.created_at, DATE_FORMAT(r.sale_date, '%Y-%m-%d') AS sale_date_str,
         r.register_name, r.id_pokl, r.total_amount, r.is_summary_only, r.payment_method,
-        r.eet_requested, r.eet_status, r.eet_environment, r.eet_fik,
+        r.eet_requested, r.eet_status, r.eet_environment, r.eet_fik, r.eet_bkp,
         r.eet_generated_offline_at, r.eet_sent_at, r.printed_at,
         r.is_storno, r.storno_of_receipt_number, r.stornoed_by_receipt_no,
         MAX(sr.created_at) AS stornoed_at,
@@ -2062,32 +2151,7 @@ export class MariaDbRepository implements DataStore {
       [...baseArgs, limitInt, offsetInt]
     );
 
-    const items: ReceiptListItem[] = rows.map((r) => ({
-      id: String(r.id),
-      receiptNumber: String(r.receipt_number),
-      variableSymbol: r.variable_symbol ? String(r.variable_symbol) : undefined,
-      createdAt: toIso(r.created_at),
-      saleDate: String(r.sale_date_str),
-      registerName: String(r.register_name || r.id_pokl || ''),
-      totalAmount: r.total_amount === null ? null : Number(r.total_amount),
-      isSummaryOnly: Boolean(r.is_summary_only),
-      paymentMethod: r.payment_method as PaymentMethod,
-      eetRequested: Boolean(r.eet_requested),
-      eetStatus: r.eet_status as EetDeliveryStatus,
-      eetEnvironment: (r.eet_environment === 'production' ? 'production' : 'playground') as EetEnvironment,
-      eetFik: r.eet_fik ? String(r.eet_fik) : undefined,
-      eetGeneratedOfflineAt: toIsoNullable(r.eet_generated_offline_at),
-      eetSentAt: toIsoNullable(r.eet_sent_at),
-      isStorno: Boolean(r.is_storno),
-      stornoOfReceiptNumber: r.storno_of_receipt_number ? String(r.storno_of_receipt_number) : undefined,
-      stornoedByReceiptNumber: r.stornoed_by_receipt_no ? String(r.stornoed_by_receipt_no) : undefined,
-      stornoedAt: toIsoNullable(r.stornoed_at),
-      stornoEetStatus: r.storno_eet_status ? (String(r.storno_eet_status) as EetDeliveryStatus) : undefined,
-      stornoEetSentAt: toIsoNullable(r.storno_eet_sent_at),
-      itemsCount: Number(r.items_count || 0),
-      itemsPreview: String(r.items_preview || ''),
-      printedAt: toIsoNullable(r.printed_at),
-    }));
+    const items: ReceiptListItem[] = rows.map((r) => this.mapReceiptListRow(r));
 
     return { items, total, hasMore: offsetInt + items.length < total };
   }

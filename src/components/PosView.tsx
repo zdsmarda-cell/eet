@@ -1334,9 +1334,21 @@ export function PosView({
                               )}
                             </div>
                             {r.eetStatus === 'sent_delayed' && r.eetSentAt && (
-                              <div className="mt-0.5 text-[11px] font-medium text-indigo-800 tabular-nums">
-                                Offline {formatDateTimeCs(r.eetGeneratedOfflineAt ?? r.createdAt)} →{' '}
-                                {formatDateTimeCs(r.eetSentAt)}
+                              <div className="mt-1 space-y-0.5 text-[11px] tabular-nums">
+                                <div className="font-medium text-amber-900">
+                                  1. Offline:{' '}
+                                  {formatDateTimeCs(
+                                    r.offlineSnapshot?.createdAt ??
+                                      r.eetGeneratedOfflineAt ??
+                                      r.createdAt
+                                  )}
+                                  {r.offlineSnapshot?.printedAt
+                                    ? ` (tisk ${formatDateTimeCs(r.offlineSnapshot.printedAt)})`
+                                    : ''}
+                                </div>
+                                <div className="font-semibold text-teal-800">
+                                  2. Odesláno do EET: {formatDateTimeCs(r.eetSentAt)}
+                                </div>
                               </div>
                             )}
                           </td>
@@ -1538,8 +1550,21 @@ export function PosView({
                           {r.registerName ? ` · ${r.registerName}` : ''}
                         </div>
                         {r.eetStatus === 'sent_delayed' && r.eetSentAt && (
-                          <div className="mt-0.5 text-[11px] font-medium text-indigo-800 tabular-nums">
-                            Offline {formatDateTimeCs(r.eetGeneratedOfflineAt ?? r.createdAt)} → Doposláno do EET {formatDateTimeCs(r.eetSentAt)}
+                          <div className="mt-1 space-y-0.5 text-[11px] tabular-nums">
+                            <div className="font-medium text-amber-900">
+                              1. Offline:{' '}
+                              {formatDateTimeCs(
+                                r.offlineSnapshot?.createdAt ??
+                                  r.eetGeneratedOfflineAt ??
+                                  r.createdAt
+                              )}
+                              {r.offlineSnapshot?.printedAt
+                                ? ` · tisk ${formatDateTimeCs(r.offlineSnapshot.printedAt)}`
+                                : ''}
+                            </div>
+                            <div className="font-semibold text-teal-800">
+                              2. Odesláno do EET: {formatDateTimeCs(r.eetSentAt)}
+                            </div>
                           </div>
                         )}
                         {r.stornoedByReceiptNumber && (r.stornoEetSentAt || r.stornoedAt) && (

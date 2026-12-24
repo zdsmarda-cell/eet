@@ -12,6 +12,8 @@ import type {
   EetCommunicationsResponse,
   EetEnvironment,
   EetEnvironmentFilter,
+  OfflineReceiptSnapshot,
+  OfflineReceiptSnapshotSummary,
   ProductItem,
   ReceiptDetail,
   ReceiptFilters,
@@ -993,12 +995,54 @@ class ServerRepository {
     );
   }
 
+  private resolveOfflineSnapshot(r: StoredReceipt): OfflineReceiptSnapshot | undefined {
+    if (r.offlineSnapshot) return r.offlineSnapshot;
+    if (
+      r.eet.requested &&
+      (r.eet.generatedOfflineAt ||
+        r.eet.status === 'sent_delayed' ||
+        r.eet.status === 'pending_offline' ||
+        r.eet.status === 'expired_offline')
+    ) {
+      return {
+        receiptNumber: r.receiptNumber,
+        createdAt: r.eet.generatedOfflineAt ?? r.createdAt,
+        ...(r.printedAt ? { printedAt: r.printedAt } : {}),
+        ...(r.eet.bkp ? { bkp: r.eet.bkp } : {}),
+        ...(r.eet.pkp ? { pkp: r.eet.pkp } : {}),
+        eetMode: r.eet.mode,
+        eetEnvironment: r.eet.environment,
+        source: r.clientOfflineId ? 'device_offline' : 'server_offline',
+      };
+    }
+    return undefined;
+  }
+
+  private resolveOfflineSnapshotSummary(
+    r: StoredReceipt
+  ): OfflineReceiptSnapshotSummary | undefined {
+    const snap = this.resolveOfflineSnapshot(r);
+    if (!snap) return undefined;
+    return {
+      receiptNumber: snap.receiptNumber,
+      createdAt: snap.createdAt,
+      ...(snap.printedAt ? { printedAt: snap.printedAt } : {}),
+      ...(snap.syncedToServerAt ? { syncedToServerAt: snap.syncedToServerAt } : {}),
+      ...(snap.bkp ? { bkp: snap.bkp } : {}),
+      source: snap.source,
+    };
+  }
+
   getReceiptDetail(customerId: string, receiptId: string): ReceiptDetail | null {
     const found = this.state.receipts.find(
       (r) => r.id === receiptId && r.customerId === customerId
     );
     if (!found) return null;
-    const { customerId: _cid, ...detail } = found;
+    const { customerId: _cid, ...rawDetail } = found;
+    const offlineSnapshot = this.resolveOfflineSnapshot(found);
+    const detail: ReceiptDetail = offlineSnapshot
+      ? { ...rawDetail, offlineSnapshot }
+      : rawDetail;
     const stornoDoc = this.findLinkedStornoReceipt(customerId, found);
     if (stornoDoc) {
       return {
@@ -1325,6 +1369,8 @@ class ServerRepository {
           itemsCount: r.items.reduce((sum, i) => sum + i.quantity, 0),
           itemsPreview: r.items.map((i) => `${i.quantity}× ${i.name}`).join(', '),
           printedAt: r.printedAt,
+          clientOfflineId: r.clientOfflineId,
+          offlineSnapshot: this.resolveOfflineSnapshotSummary(r),
         };
       }
     );
@@ -1384,6 +1430,8 @@ class ServerRepository {
           itemsCount: r.items.reduce((sum, i) => sum + i.quantity, 0),
           itemsPreview: r.items.map((i) => `${i.quantity}× ${i.name}`).join(', '),
           printedAt: r.printedAt,
+          clientOfflineId: r.clientOfflineId,
+          offlineSnapshot: this.resolveOfflineSnapshotSummary(r),
         };
       }
     );

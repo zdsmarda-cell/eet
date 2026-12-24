@@ -697,7 +697,22 @@ export async function processServerEetSubmission(params: {
   }
 
   const attempts = (existingRecord?.attempts ?? 0) + 1;
-  const prevLogs: EetTransmissionLog[] = existingRecord?.transmissions ?? [];
+  const prevLogs: EetTransmissionLog[] =
+    existingRecord?.transmissions && existingRecord.transmissions.length > 0
+      ? existingRecord.transmissions
+      : offlineCreatedAt
+        ? [
+            {
+              id: `tx-off-${crypto.randomUUID().slice(0, 8)}`,
+              attemptedAt: offlineCreatedAt,
+              environment: env,
+              outcome: 'queued_offline',
+              firstSubmission: true,
+              message:
+                'Původní účtenka vystavena v offline režimu na pokladně — čekala na přenos na server a doposlání do EET.',
+            },
+          ]
+        : [];
 
   // Try parsing certificate if present so we can compute real RSA PKP/BKP and sign SOAP
   let parsedCert: ParsedRegisterCertificate | null = null;
@@ -725,8 +740,8 @@ export async function processServerEetSubmission(params: {
     fallbackSeed: envCertFingerprint || customer.id,
   });
 
-  const pkp = existingRecord?.pkp ?? auditCodes.pkp;
-  const bkp = existingRecord?.bkp ?? auditCodes.bkp;
+  const pkp = parsedCert?.privateKeyPem ? auditCodes.pkp : existingRecord?.pkp ?? auditCodes.pkp;
+  const bkp = parsedCert?.privateKeyPem ? auditCodes.bkp : existingRecord?.bkp ?? auditCodes.bkp;
 
   const queueOffline = (
     outcome: 'queued_offline' | 'failed',

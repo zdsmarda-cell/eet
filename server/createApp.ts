@@ -9,6 +9,7 @@ import type {
   EetEnvironment,
   EetEnvironmentFilter,
   EetStatusFilter,
+  OfflineReceiptSnapshot,
   PaymentMethod,
   ProductItem,
   ReceiptDetail,
@@ -1456,6 +1457,57 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         offlineCreatedAt,
       });
 
+      const syncedAtIso = new Date(nowMs).toISOString();
+      let offlineSnapshot: OfflineReceiptSnapshot | undefined;
+      if (offlineCreatedAt) {
+        const rawSnap =
+          req.body?.offlineSnapshot && typeof req.body.offlineSnapshot === 'object'
+            ? (req.body.offlineSnapshot as Record<string, unknown>)
+            : null;
+        const snapReceiptNo =
+          typeof rawSnap?.receiptNumber === 'string' &&
+          /^[A-Za-z0-9_-]{3,32}$/.test(rawSnap.receiptNumber.trim())
+            ? rawSnap.receiptNumber.trim()
+            : receiptNumber;
+        const snapBkp =
+          typeof rawSnap?.bkp === 'string' && rawSnap.bkp.trim()
+            ? rawSnap.bkp.trim().slice(0, 80)
+            : eet.bkp;
+        const snapPkp =
+          typeof rawSnap?.pkp === 'string' && rawSnap.pkp.trim()
+            ? rawSnap.pkp.trim().slice(0, 1024)
+            : eet.pkp;
+        let snapPrintedAt = printedAt;
+        if (!snapPrintedAt && typeof rawSnap?.printedAt === 'string' && rawSnap.printedAt.trim()) {
+          const parsedSnapPrint = Date.parse(rawSnap.printedAt.trim());
+          if (Number.isFinite(parsedSnapPrint) && parsedSnapPrint <= nowMs + 5 * 60 * 1000) {
+            snapPrintedAt = new Date(parsedSnapPrint).toISOString();
+          }
+        }
+        offlineSnapshot = {
+          receiptNumber: snapReceiptNo,
+          createdAt: offlineCreatedAt,
+          ...(snapPrintedAt ? { printedAt: snapPrintedAt } : {}),
+          syncedToServerAt: syncedAtIso,
+          ...(snapBkp ? { bkp: snapBkp } : {}),
+          ...(snapPkp ? { pkp: snapPkp } : {}),
+          eetMode: rawSnap?.eetMode === 'simplified' ? 'simplified' : eet.mode,
+          eetEnvironment: rawSnap?.eetEnvironment === 'production' ? 'production' : eet.environment,
+          source: 'device_offline',
+        };
+      } else if (eet.requested && eet.status === 'pending_offline') {
+        offlineSnapshot = {
+          receiptNumber,
+          createdAt,
+          ...(printedAt ? { printedAt } : {}),
+          ...(eet.bkp ? { bkp: eet.bkp } : {}),
+          ...(eet.pkp ? { pkp: eet.pkp } : {}),
+          eetMode: eet.mode,
+          eetEnvironment: eet.environment,
+          source: 'server_offline',
+        };
+      }
+
       let savedReceipt: ReceiptDetail | null = null;
       for (let attempt = 0; attempt < 5; attempt += 1) {
         const { qrPayload, spaydPayload } = buildQrPayloadsServer({
@@ -1477,6 +1529,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
           receiptNumber,
           variableSymbol,
           ...(clientOfflineId ? { clientOfflineId } : {}),
+          ...(offlineSnapshot ? { offlineSnapshot } : {}),
           createdAt,
           saleDate: createdAt.slice(0, 10),
           saleMonth: createdAt.slice(0, 7),
@@ -2006,9 +2059,15 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     '/api/receipts/:id/printed',
     requireAuth,
     asyncRoute(async (req, res) => {
+      const printedAt = new Date().toISOString();
       const updated = await store.updateReceipt(req.customerId!, String(req.params.id), (curr) => ({
         ...curr,
-        printedAt: new Date().toISOString(),
+        printedAt,
+        ...(curr.offlineSnapshot &&
+        !curr.offlineSnapshot.printedAt &&
+        curr.eet.status === 'pending_offline'
+          ? { offlineSnapshot: { ...curr.offlineSnapshot, printedAt } }
+          : {}),
       }));
       if (!updated) {
         res.status(404).json({ error: 'Účtenka nebyla nalezena.' });
@@ -2070,6 +2129,11 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       await store.updateReceipt(customer.id, receipt.id, (curr) => ({
         ...curr,
         printedAt,
+        ...(curr.offlineSnapshot &&
+        !curr.offlineSnapshot.printedAt &&
+        curr.eet.status === 'pending_offline'
+          ? { offlineSnapshot: { ...curr.offlineSnapshot, printedAt } }
+          : {}),
       }));
       res.json({ ok: true, printedAt, message: sendRes.message });
     })

@@ -11,6 +11,7 @@ import type {
   EetEnvironment,
   EetEnvironmentFilter,
   OfflineCatalogSnapshot,
+  OfflineReceiptSnapshot,
   PaymentMethod,
   ProductItem,
   ReceiptDetail,
@@ -877,6 +878,7 @@ class ApiClient {
     offlineCreatedAt?: string;
     offlineReceiptNumber?: string;
     printedAt?: string;
+    offlineSnapshot?: Omit<OfflineReceiptSnapshot, 'syncedToServerAt'>;
   }): Promise<ReceiptDetail> {
     const res = await this.request<{ receipt: ReceiptDetail }>('/api/receipts', {
       method: 'POST',

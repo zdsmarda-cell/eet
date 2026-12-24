@@ -182,6 +182,24 @@ export interface EetRecord {
   transmissions: EetTransmissionLog[];
 }
 
+/** Immutable snapshot of the original receipt as issued/printed in offline mode before EET confirmation */
+export interface OfflineReceiptSnapshot {
+  receiptNumber: string;
+  createdAt: string;
+  printedAt?: string;
+  syncedToServerAt?: string;
+  bkp?: string;
+  pkp?: string;
+  eetMode: EetMode;
+  eetEnvironment: EetEnvironment;
+  source: 'device_offline' | 'server_offline';
+}
+
+export type OfflineReceiptSnapshotSummary = Pick<
+  OfflineReceiptSnapshot,
+  'receiptNumber' | 'createdAt' | 'printedAt' | 'syncedToServerAt' | 'bkp' | 'source'
+>;
+
 /** Lightweight receipt row for lazy-loaded daily lists (no full XML/items blob) */
 export interface ReceiptListItem {
   id: string;
@@ -210,6 +228,7 @@ export interface ReceiptListItem {
   printedAt?: string;
   clientOfflineId?: string;
   isOfflinePending?: boolean;
+  offlineSnapshot?: OfflineReceiptSnapshotSummary;
 }
 
 /** Paired storno EET record attached to an original receipt that was stornoed (2nd EET record) */
@@ -230,6 +249,7 @@ export interface ReceiptDetail {
   variableSymbol?: string;
   clientOfflineId?: string;
   isOfflinePending?: boolean;
+  offlineSnapshot?: OfflineReceiptSnapshot;
   createdAt: string;
   saleDate: string;
   saleMonth: string;

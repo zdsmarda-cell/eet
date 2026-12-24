@@ -107,6 +107,8 @@ CREATE TABLE IF NOT EXISTS receipts (
   id_pokl                  VARCHAR(32)   NOT NULL DEFAULT 'POKL-01',
   receipt_number           VARCHAR(32)   NOT NULL,
   variable_symbol          VARCHAR(16)   NULL COMMENT 'Unikátní 10místný variabilní symbol (YYMMDD + 4 náhodné číslice)',
+  client_offline_id        VARCHAR(64)   NULL COMMENT 'Idempotentní ID účtenky vytvořené offline v prohlížeči',
+  offline_snapshot_json    MEDIUMTEXT    NULL COMMENT 'Neměnný snímek původní offline účtenky před doposláním do EET',
   created_at               DATETIME(3)   NOT NULL,
   sale_date                DATE          NOT NULL,
   sale_month               CHAR(7)       NOT NULL COMMENT 'YYYY-MM for fast monthly Excel exports',

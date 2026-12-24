@@ -34,6 +34,7 @@ interface ThermalReceiptViewProps {
   receipt: ReceiptDetail;
   customer: CustomerProfile;
   printerState: PrinterConnectionState;
+  initialOfflineView?: 'both' | 'offline' | 'eet';
   onClose: () => void;
   onReturnToPos: () => void;
   onPrintWifi: (receipt: ReceiptDetail) => Promise<void>;
@@ -46,6 +47,7 @@ export function ThermalReceiptView({
   receipt,
   customer,
   printerState,
+  initialOfflineView = 'both',
   onClose,
   onReturnToPos,
   onPrintWifi,
@@ -62,8 +64,28 @@ export function ThermalReceiptView({
   const [eetPayloadTab, setEetPayloadTab] = useState<'xml' | 'json' | 'response' | 'history'>(
     'xml',
   );
+  const [offlineViewMode, setOfflineViewMode] = useState<'both' | 'offline' | 'eet'>(
+    initialOfflineView
+  );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [downloadedKey, setDownloadedKey] = useState<string | null>(null);
+
+  const offlineSnap = receipt.offlineSnapshot;
+  const hasDualOfflineAndEet =
+    !receipt.isOfflinePending &&
+    Boolean(
+      receipt.eet.requested &&
+        (receipt.eet.status === 'sent_delayed' || (offlineSnap && receipt.eet.sentAt))
+    );
+  const offlineReceiptNumber = offlineSnap?.receiptNumber ?? receipt.receiptNumber;
+  const offlineCreatedAt =
+    offlineSnap?.createdAt ?? receipt.eet.generatedOfflineAt ?? receipt.createdAt;
+  const offlinePrintedAt = offlineSnap?.printedAt;
+  const offlineSyncedAt = offlineSnap?.syncedToServerAt;
+  const offlineBkp = offlineSnap?.bkp ?? receipt.eet.bkp;
+  const offlinePkp = offlineSnap?.pkp ?? receipt.eet.pkp;
+  const offlineEnv = offlineSnap?.eetEnvironment ?? receipt.eet.environment;
+  const offlineMode = offlineSnap?.eetMode ?? receipt.eet.mode;
 
   const showPaymentQr = receipt.paymentMethod === 'qr' && Boolean(receipt.spaydPayload);
   const [zoomedQr, setZoomedQr] = useState<{ title: string; payload: string } | null>(null);
@@ -223,7 +245,11 @@ export function ThermalReceiptView({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[94vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-[#f4f5f7] shadow-2xl sm:rounded-2xl">
+      <div
+        className={`flex max-h-[94vh] w-full flex-col overflow-hidden rounded-t-3xl bg-[#f4f5f7] shadow-2xl sm:rounded-2xl ${
+          hasDualOfflineAndEet && offlineViewMode === 'both' ? 'max-w-4xl' : 'max-w-lg'
+        }`}
+      >
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-3.5 sm:px-5">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -314,322 +340,529 @@ export function ThermalReceiptView({
             </div>
           )}
 
-          {/* Simulated 58mm / 80mm thermal paper */}
-          <div
-            id="thermal-receipt-print-area"
-            className={`mx-auto bg-white px-5 pt-6 pb-8 font-mono text-[12px] leading-relaxed text-slate-900 shadow-sm ring-1 ring-slate-200/80 ${
-              customer.paperWidth === 80 ? 'max-w-[380px]' : 'max-w-[310px]'
-            }`}
-          >
-            <div className="text-center">
-              <div className="text-sm font-bold tracking-tight text-slate-950">
-                {customer.stallName}
-              </div>
-              {customer.ownerName && <div>{customer.ownerName}</div>}
-              {formatCzechAddress(customer) && (
-                <div className="text-[11px]">{formatCzechAddress(customer)}</div>
-              )}
-              <div className="mt-0.5 text-[11px]">
-                IČ: {customer.ico || '—'}
-                {customer.dic ? ` · DIČ: ${customer.dic}` : ''}
-              </div>
-              {!receipt.isVatPayerSnapshot && <div className="text-[11px]">Neplátce DPH</div>}
-            </div>
-
-            <div className="my-3 border-t border-dashed border-slate-400" />
-
-            {receipt.isStorno && (
-              <div className="mb-2 border border-slate-900 px-2 py-1 text-center font-bold">
-                STORNO ÚČTENKY {receipt.stornoOfReceiptNumber}
-              </div>
-            )}
-            {receipt.isSummaryOnly && (
-              <div className="mb-2 border border-slate-400 px-2 py-1 text-center text-[11px] font-semibold">
-                SUMÁRNÍ ZÁZNAM (BEZ KONCOVÉ CENY)
-              </div>
-            )}
-
-            <div className="space-y-0.5 text-[11px]">
-              <div className="flex justify-between gap-2">
-                <span>Doklad:</span>
-                <span className="font-semibold tabular-nums">{receipt.receiptNumber}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span>Vystaveno:</span>
-                <span className="tabular-nums">{formatDateTimeCs(receipt.createdAt)}</span>
-              </div>
-              {receipt.registerName && (
-                <div className="flex justify-between gap-2">
-                  <span>Pokladna:</span>
-                  <span className="truncate font-medium">{receipt.registerName}</span>
+          {/* Dual offline + EET version switcher when receipt was originally issued offline and later sent to EET */}
+          {hasDualOfflineAndEet && (
+            <div className="mx-auto mb-4 max-w-3xl rounded-2xl border border-indigo-200 bg-white p-3 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="font-semibold text-slate-900">
+                  Archiv obou verzí dokladu (původní offline + po doposlání do EET)
                 </div>
-              )}
-              <div className="flex justify-between gap-2">
-                <span>Provozovna / Pokl.:</span>
-                <span className="tabular-nums">
-                  {receipt.idProvoz} / {receipt.idPokl}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span>Platba:</span>
-                <span>{paymentMethodLabel(receipt.paymentMethod)}</span>
-              </div>
-              {receipt.variableSymbol && (
-                <div className="flex justify-between gap-2">
-                  <span>Var. symbol:</span>
-                  <span className="font-semibold tabular-nums">{receipt.variableSymbol}</span>
-                </div>
-              )}
-            </div>
-
-            <div className="my-3 border-t border-dashed border-slate-400" />
-
-            <div className="space-y-2">
-              {receipt.items.map((item) => (
-                <div key={item.lineId}>
-                  <div className="font-medium text-slate-950">{item.name}</div>
-                  <div className="flex justify-between text-[11px] text-slate-700 tabular-nums">
-                    <span>
-                      {item.unitPrice === null
-                        ? `${item.quantity} ks (sumární · DPH ${item.vatRate}%)`
-                        : `${item.quantity} × ${item.unitPrice.toFixed(0)} Kč (DPH ${item.vatRate}%)`}
-                    </span>
-                    <span className="font-semibold text-slate-950">
-                      {item.unitPrice === null
-                        ? '—'
-                        : formatCzkFixed(item.unitPrice * item.quantity)}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="my-3 border-t border-dashed border-slate-400" />
-
-            <div className="flex items-baseline justify-between text-base font-bold text-slate-950 tabular-nums">
-              <span>CELKEM</span>
-              <span>{formatCzkFixed(receipt.totalAmount)}</span>
-            </div>
-
-            {receipt.paymentMethod === 'cash' && receipt.cashReceived !== undefined && (
-              <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-700 tabular-nums">
-                <div className="flex justify-between">
-                  <span>Přijato hotově:</span>
-                  <span>{formatCzkFixed(receipt.cashReceived)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Vráceno:</span>
-                  <span>{formatCzkFixed(receipt.cashChange ?? 0)}</span>
-                </div>
-              </div>
-            )}
-
-            {receipt.isVatPayerSnapshot && receipt.vatBreakdown.length > 0 && (
-              <>
-                <div className="my-3 border-t border-dashed border-slate-400" />
-                <div className="grid grid-cols-3 text-[10px] text-slate-500">
-                  <span>Sazba</span>
-                  <span className="text-right">Základ</span>
-                  <span className="text-right">DPH</span>
-                </div>
-                {receipt.vatBreakdown.map((row) => (
-                  <div
-                    key={row.rate}
-                    className="grid grid-cols-3 text-[11px] text-slate-800 tabular-nums"
+                <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1 text-[11px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setOfflineViewMode('both')}
+                    className={`rounded-lg px-2.5 py-1.5 transition-colors whitespace-nowrap ${
+                      offlineViewMode === 'both'
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
                   >
-                    <span>{row.rate} %</span>
-                    <span className="text-right">{row.base.toFixed(2)}</span>
-                    <span className="text-right">{row.vat.toFixed(2)}</span>
-                  </div>
-                ))}
-              </>
-            )}
-
-            {receipt.eet.requested && (
-              <>
-                <div className="my-3 border-t border-dashed border-slate-400" />
-                <div className="text-center text-[11px] font-bold">EET — EVIDENCE TRŽEB</div>
-                <div className="mt-1 space-y-1 text-[10px] leading-snug text-slate-800">
-                  <div className="flex justify-between">
-                    <span>Prostředí / Režim:</span>
-                    <span>
-                      {receipt.eet.environment === 'production' ? 'Ostré' : 'Playground'} ·{' '}
-                      {receipt.eet.mode === 'regular' ? 'Běžný' : 'Zjednodušený'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Status DPH:</span>
-                    <span>{receipt.isVatPayerSnapshot ? 'Plátce DPH' : 'Neplátce DPH'}</span>
-                  </div>
-                  {receipt.eet.fik ? (
-                    <div>
-                      <div className="text-slate-500">FIK:</div>
-                      <div className="break-all font-semibold text-slate-950">
-                        {receipt.eet.fik}
-                      </div>
-                    </div>
-                  ) : (
-                    <div>
-                      <div
-                        className={`font-semibold ${
-                          receipt.eet.status === 'expired_offline'
-                            ? 'text-rose-800'
-                            : 'text-amber-800'
-                        }`}
-                      >
-                        {receipt.eet.status === 'expired_offline'
-                          ? 'FIK nepřidělen (vypršela 48h lhůta)'
-                          : 'FIK nepřidělen (offline fronta)'}
-                      </div>
-                      {receipt.eet.pkp && (
-                        <>
-                          <div className="mt-1 text-slate-500">PKP:</div>
-                          <div className="break-all text-[9px]">{receipt.eet.pkp}</div>
-                        </>
-                      )}
-                    </div>
-                  )}
-                  {receipt.eet.generatedOfflineAt && (
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">Vystaveno offline:</span>
-                      <span>{formatDateTimeCs(receipt.eet.generatedOfflineAt)}</span>
-                    </div>
-                  )}
-                  {receipt.eet.sentAt && (
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">
-                        {receipt.eet.status === 'sent_delayed'
-                          ? 'Doposláno do EET:'
-                          : 'Odesláno do EET:'}
-                      </span>
-                      <span className="font-semibold text-slate-950">
-                        {formatDateTimeCs(receipt.eet.sentAt)}
-                      </span>
-                    </div>
-                  )}
-                  {receipt.eet.bkp && (
-                    <div>
-                      <div className="text-slate-500">BKP:</div>
-                      <div className="break-all font-medium">{receipt.eet.bkp}</div>
-                    </div>
-                  )}
+                    Obě účtenky
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOfflineViewMode('offline')}
+                    className={`rounded-lg px-2.5 py-1.5 transition-colors whitespace-nowrap ${
+                      offlineViewMode === 'offline'
+                        ? 'bg-amber-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    1. Původní offline
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOfflineViewMode('eet')}
+                    className={`rounded-lg px-2.5 py-1.5 transition-colors whitespace-nowrap ${
+                      offlineViewMode === 'eet'
+                        ? 'bg-teal-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    2. Po odeslání na EET
+                  </button>
                 </div>
-              </>
-            )}
-
-            {receipt.linkedStorno && (
-              <>
-                <div className="my-3 border-t border-dashed border-rose-400" />
-                <div className="text-center text-[11px] font-bold text-rose-800">
-                  EET — STORNO TRŽBY (2. ZÁZNAM)
-                </div>
-                <div className="mt-1 space-y-1 text-[10px] leading-snug text-slate-800">
-                  <div className="flex justify-between">
-                    <span>Storno doklad:</span>
-                    <span className="font-semibold text-rose-800">
-                      {receipt.linkedStorno.receiptNumber}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Čas storna:</span>
-                    <span>{formatDateTimeCs(receipt.linkedStorno.createdAt)}</span>
-                  </div>
-                  {receipt.linkedStorno.totalAmount !== null && (
-                    <div className="flex justify-between">
-                      <span>Částka storna:</span>
-                      <span className="font-semibold text-rose-800">
-                        {formatCzkFixed(receipt.linkedStorno.totalAmount)}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex justify-between">
-                    <span>Prostředí / Stav:</span>
-                    <span>
-                      {receipt.linkedStorno.eet.environment === 'production'
-                        ? 'Ostré'
-                        : 'Playground'}{' '}
-                      · {eetDeliveryStatusLabel(receipt.linkedStorno.eet.status)}
-                    </span>
-                  </div>
-                  {receipt.linkedStorno.eet.fik ? (
-                    <div>
-                      <div className="text-slate-500">FIK (storno):</div>
-                      <div className="break-all font-semibold text-slate-950">
-                        {receipt.linkedStorno.eet.fik}
-                      </div>
-                    </div>
-                  ) : (
-                    <div>
-                      <div
-                        className={`font-semibold ${
-                          receipt.linkedStorno.eet.status === 'expired_offline'
-                            ? 'text-rose-800'
-                            : 'text-amber-800'
-                        }`}
-                      >
-                        {receipt.linkedStorno.eet.status === 'expired_offline'
-                          ? 'FIK storna nepřidělen (vypršela 48h lhůta)'
-                          : 'FIK storna nepřidělen (offline fronta)'}
-                      </div>
-                      {receipt.linkedStorno.eet.pkp && (
-                        <>
-                          <div className="mt-1 text-slate-500">PKP (storno):</div>
-                          <div className="break-all text-[9px]">{receipt.linkedStorno.eet.pkp}</div>
-                        </>
-                      )}
-                    </div>
-                  )}
-                  {receipt.linkedStorno.eet.generatedOfflineAt && (
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">Storno offline od:</span>
-                      <span>{formatDateTimeCs(receipt.linkedStorno.eet.generatedOfflineAt)}</span>
-                    </div>
-                  )}
-                  {receipt.linkedStorno.eet.sentAt && (
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">
-                        {receipt.linkedStorno.eet.status === 'sent_delayed'
-                          ? 'Storno doposláno do EET:'
-                          : 'Storno odesláno do EET:'}
-                      </span>
-                      <span className="font-semibold text-rose-900">
-                        {formatDateTimeCs(receipt.linkedStorno.eet.sentAt)}
-                      </span>
-                    </div>
-                  )}
-                  {receipt.linkedStorno.eet.bkp && (
-                    <div>
-                      <div className="text-slate-500">BKP (storno):</div>
-                      <div className="break-all font-medium">{receipt.linkedStorno.eet.bkp}</div>
-                    </div>
-                  )}
-                  <div className="pt-1 text-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEetRecordChoice('storno');
-                        setInspectorTab('eet');
-                      }}
-                      className="font-sans text-[10px] font-semibold text-rose-700 underline hover:text-rose-900"
-                    >
-                      Zobrazit XML a čas 2. EET záznamu (storno)
-                    </button>
-                  </div>
-                </div>
-              </>
-            )}
-
-            {customer.receiptFooter && (
-              <div className="mt-4 border-t border-dashed border-slate-400 pt-3 text-center text-[11px] text-slate-700">
-                {customer.receiptFooter}
               </div>
-            )}
-          </div>
-          <div
-            className={`receipt-serrated mx-auto h-3 ${
-              customer.paperWidth === 80 ? 'max-w-[380px]' : 'max-w-[310px]'
-            }`}
-          />
+              <div className="mt-2 grid gap-2 text-[11px] sm:grid-cols-2">
+                <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-amber-950">
+                  <div className="font-bold text-amber-900">1. Původní offline účtenka</div>
+                  <div className="mt-0.5 font-mono text-[11px] tabular-nums">
+                    Vystaveno offline: {formatDateTimeCs(offlineCreatedAt)}
+                  </div>
+                  {offlinePrintedAt && (
+                    <div className="font-mono text-[10px] text-amber-900 tabular-nums">
+                      Vytištěno offline: {formatDateTimeCs(offlinePrintedAt)}
+                    </div>
+                  )}
+                  {offlineSyncedAt && (
+                    <div className="font-mono text-[10px] text-amber-800 tabular-nums">
+                      Přeneseno na server: {formatDateTimeCs(offlineSyncedAt)}
+                    </div>
+                  )}
+                </div>
+                <div className="rounded-xl border border-teal-200 bg-teal-50/80 px-3 py-2 text-teal-950">
+                  <div className="font-bold text-teal-900">2. Účtenka po odeslání na EET</div>
+                  <div className="mt-0.5 font-mono text-[11px] tabular-nums">
+                    Odesláno do EET: {formatDateTimeCs(receipt.eet.sentAt)}
+                  </div>
+                  {receipt.eet.fik && (
+                    <div className="truncate font-mono text-[10px] text-teal-900">
+                      FIK: {receipt.eet.fik}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Simulated 58mm / 80mm thermal paper (single or side-by-side offline + EET pair) */}
+          {(() => {
+            const variantsToRender: Array<'offline' | 'eet'> = hasDualOfflineAndEet
+              ? offlineViewMode === 'both'
+                ? ['offline', 'eet']
+                : [offlineViewMode]
+              : ['eet'];
+
+            const renderThermalPaper = (variant: 'offline' | 'eet') => {
+              const isOfflineVariant = variant === 'offline';
+              const displayNumber = isOfflineVariant ? offlineReceiptNumber : receipt.receiptNumber;
+              const displayCreatedAt = isOfflineVariant ? offlineCreatedAt : receipt.createdAt;
+              const paperWidthClass =
+                customer.paperWidth === 80 ? 'max-w-[380px]' : 'max-w-[310px]';
+
+              return (
+                <div key={variant} className="flex flex-col items-center">
+                  {hasDualOfflineAndEet && (
+                    <div
+                      className={`mb-2 w-full rounded-xl border px-3 py-2 text-xs ${paperWidthClass} ${
+                        isOfflineVariant
+                          ? 'border-amber-300 bg-amber-50 text-amber-950'
+                          : 'border-teal-300 bg-teal-50 text-teal-950'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 font-bold">
+                        <span>
+                          {isOfflineVariant
+                            ? '1. Původní offline účtenka'
+                            : '2. Účtenka po odeslání na EET'}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            isOfflineVariant
+                              ? 'bg-amber-200/80 text-amber-950'
+                              : 'bg-teal-200/80 text-teal-950'
+                          }`}
+                        >
+                          {isOfflineVariant ? 'OFFLINE' : 'EET OK'}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 font-mono text-[11px] tabular-nums">
+                        {isOfflineVariant
+                          ? `Vystaveno: ${formatDateTimeCs(offlineCreatedAt)}`
+                          : `Odesláno do EET: ${formatDateTimeCs(receipt.eet.sentAt)}`}
+                      </div>
+                      {isOfflineVariant && offlinePrintedAt && (
+                        <div className="font-mono text-[10px] opacity-85 tabular-nums">
+                          Vytištěno: {formatDateTimeCs(offlinePrintedAt)}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div
+                    id={!isOfflineVariant ? 'thermal-receipt-print-area' : undefined}
+                    className={`w-full bg-white px-5 pt-6 pb-8 font-mono text-[12px] leading-relaxed text-slate-900 shadow-sm ring-1 ${
+                      hasDualOfflineAndEet && isOfflineVariant
+                        ? 'ring-amber-300/90'
+                        : hasDualOfflineAndEet
+                          ? 'ring-teal-300/90'
+                          : 'ring-slate-200/80'
+                    } ${paperWidthClass}`}
+                  >
+                    <div className="text-center">
+                      <div className="text-sm font-bold tracking-tight text-slate-950">
+                        {customer.stallName}
+                      </div>
+                      {customer.ownerName && <div>{customer.ownerName}</div>}
+                      {formatCzechAddress(customer) && (
+                        <div className="text-[11px]">{formatCzechAddress(customer)}</div>
+                      )}
+                      <div className="mt-0.5 text-[11px]">
+                        IČ: {customer.ico || '—'}
+                        {customer.dic ? ` · DIČ: ${customer.dic}` : ''}
+                      </div>
+                      {!receipt.isVatPayerSnapshot && <div className="text-[11px]">Neplátce DPH</div>}
+                    </div>
+
+                    <div className="my-3 border-t border-dashed border-slate-400" />
+
+                    {receipt.isStorno && (
+                      <div className="mb-2 border border-slate-900 px-2 py-1 text-center font-bold">
+                        STORNO ÚČTENKY {receipt.stornoOfReceiptNumber}
+                      </div>
+                    )}
+                    {receipt.isSummaryOnly && (
+                      <div className="mb-2 border border-slate-400 px-2 py-1 text-center text-[11px] font-semibold">
+                        SUMÁRNÍ ZÁZNAM (BEZ KONCOVÉ CENY)
+                      </div>
+                    )}
+
+                    <div className="space-y-0.5 text-[11px]">
+                      <div className="flex justify-between gap-2">
+                        <span>Doklad:</span>
+                        <span className="font-semibold tabular-nums">{displayNumber}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span>{isOfflineVariant ? 'Vystaveno offline:' : 'Vystaveno:'}</span>
+                        <span className="tabular-nums">{formatDateTimeCs(displayCreatedAt)}</span>
+                      </div>
+                      {isOfflineVariant && offlinePrintedAt && (
+                        <div className="flex justify-between gap-2">
+                          <span>Vytištěno offline:</span>
+                          <span className="tabular-nums">{formatDateTimeCs(offlinePrintedAt)}</span>
+                        </div>
+                      )}
+                      {receipt.registerName && (
+                        <div className="flex justify-between gap-2">
+                          <span>Pokladna:</span>
+                          <span className="truncate font-medium">{receipt.registerName}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between gap-2">
+                        <span>Provozovna / Pokl.:</span>
+                        <span className="tabular-nums">
+                          {receipt.idProvoz} / {receipt.idPokl}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span>Platba:</span>
+                        <span>{paymentMethodLabel(receipt.paymentMethod)}</span>
+                      </div>
+                      {receipt.variableSymbol && (
+                        <div className="flex justify-between gap-2">
+                          <span>Var. symbol:</span>
+                          <span className="font-semibold tabular-nums">{receipt.variableSymbol}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="my-3 border-t border-dashed border-slate-400" />
+
+                    <div className="space-y-2">
+                      {receipt.items.map((item) => (
+                        <div key={item.lineId}>
+                          <div className="font-medium text-slate-950">{item.name}</div>
+                          <div className="flex justify-between text-[11px] text-slate-700 tabular-nums">
+                            <span>
+                              {item.unitPrice === null
+                                ? `${item.quantity} ks (sumární · DPH ${item.vatRate}%)`
+                                : `${item.quantity} × ${item.unitPrice.toFixed(0)} Kč (DPH ${item.vatRate}%)`}
+                            </span>
+                            <span className="font-semibold text-slate-950">
+                              {item.unitPrice === null
+                                ? '—'
+                                : formatCzkFixed(item.unitPrice * item.quantity)}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="my-3 border-t border-dashed border-slate-400" />
+
+                    <div className="flex items-baseline justify-between text-base font-bold text-slate-950 tabular-nums">
+                      <span>CELKEM</span>
+                      <span>{formatCzkFixed(receipt.totalAmount)}</span>
+                    </div>
+
+                    {receipt.paymentMethod === 'cash' && receipt.cashReceived !== undefined && (
+                      <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-700 tabular-nums">
+                        <div className="flex justify-between">
+                          <span>Přijato hotově:</span>
+                          <span>{formatCzkFixed(receipt.cashReceived)}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>Vráceno:</span>
+                          <span>{formatCzkFixed(receipt.cashChange ?? 0)}</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {receipt.isVatPayerSnapshot && receipt.vatBreakdown.length > 0 && (
+                      <>
+                        <div className="my-3 border-t border-dashed border-slate-400" />
+                        <div className="grid grid-cols-3 text-[10px] text-slate-500">
+                          <span>Sazba</span>
+                          <span className="text-right">Základ</span>
+                          <span className="text-right">DPH</span>
+                        </div>
+                        {receipt.vatBreakdown.map((row) => (
+                          <div
+                            key={row.rate}
+                            className="grid grid-cols-3 text-[11px] text-slate-800 tabular-nums"
+                          >
+                            <span>{row.rate} %</span>
+                            <span className="text-right">{row.base.toFixed(2)}</span>
+                            <span className="text-right">{row.vat.toFixed(2)}</span>
+                          </div>
+                        ))}
+                      </>
+                    )}
+
+                    {receipt.eet.requested && (
+                      <>
+                        <div className="my-3 border-t border-dashed border-slate-400" />
+                        <div className="text-center text-[11px] font-bold">
+                          {isOfflineVariant
+                            ? 'EET — EVIDENCE TRŽEB (OFFLINE)'
+                            : 'EET — EVIDENCE TRŽEB'}
+                        </div>
+                        {isOfflineVariant ? (
+                          <div className="mt-1 space-y-1 text-[10px] leading-snug text-slate-800">
+                            <div className="flex justify-between">
+                              <span>Prostředí / Režim:</span>
+                              <span>
+                                {offlineEnv === 'production' ? 'Ostré' : 'Playground'} ·{' '}
+                                {offlineMode === 'regular' ? 'Běžný' : 'Zjednodušený'} (OFFLINE)
+                              </span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>Status DPH:</span>
+                              <span>
+                                {receipt.isVatPayerSnapshot ? 'Plátce DPH' : 'Neplátce DPH'}
+                              </span>
+                            </div>
+                            <div className="font-semibold text-amber-800">
+                              FIK nepřidělen (vystaveno v offline režimu)
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">Vystaveno offline:</span>
+                              <span className="font-semibold text-slate-950">
+                                {formatDateTimeCs(offlineCreatedAt)}
+                              </span>
+                            </div>
+                            {offlinePrintedAt && (
+                              <div className="flex justify-between">
+                                <span className="text-slate-500">Vytištěno offline:</span>
+                                <span>{formatDateTimeCs(offlinePrintedAt)}</span>
+                              </div>
+                            )}
+                            {offlinePkp && (
+                              <div>
+                                <div className="text-slate-500">PKP (offline):</div>
+                                <div className="break-all text-[9px]">{offlinePkp}</div>
+                              </div>
+                            )}
+                            {offlineBkp && (
+                              <div>
+                                <div className="text-slate-500">BKP (offline):</div>
+                                <div className="break-all font-medium">{offlineBkp}</div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="mt-1 space-y-1 text-[10px] leading-snug text-slate-800">
+                            <div className="flex justify-between">
+                              <span>Prostředí / Režim:</span>
+                              <span>
+                                {receipt.eet.environment === 'production' ? 'Ostré' : 'Playground'}{' '}
+                                · {receipt.eet.mode === 'regular' ? 'Běžný' : 'Zjednodušený'}
+                              </span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>Status DPH:</span>
+                              <span>
+                                {receipt.isVatPayerSnapshot ? 'Plátce DPH' : 'Neplátce DPH'}
+                              </span>
+                            </div>
+                            {receipt.eet.fik ? (
+                              <div>
+                                <div className="text-slate-500">FIK:</div>
+                                <div className="break-all font-semibold text-slate-950">
+                                  {receipt.eet.fik}
+                                </div>
+                              </div>
+                            ) : (
+                              <div>
+                                <div
+                                  className={`font-semibold ${
+                                    receipt.eet.status === 'expired_offline'
+                                      ? 'text-rose-800'
+                                      : 'text-amber-800'
+                                  }`}
+                                >
+                                  {receipt.eet.status === 'expired_offline'
+                                    ? 'FIK nepřidělen (vypršela 48h lhůta)'
+                                    : 'FIK nepřidělen (offline fronta)'}
+                                </div>
+                                {receipt.eet.pkp && (
+                                  <>
+                                    <div className="mt-1 text-slate-500">PKP:</div>
+                                    <div className="break-all text-[9px]">{receipt.eet.pkp}</div>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                            {receipt.eet.generatedOfflineAt && (
+                              <div className="flex justify-between">
+                                <span className="text-slate-500">Vystaveno offline:</span>
+                                <span>{formatDateTimeCs(receipt.eet.generatedOfflineAt)}</span>
+                              </div>
+                            )}
+                            {receipt.eet.sentAt && (
+                              <div className="flex justify-between">
+                                <span className="text-slate-500">
+                                  {receipt.eet.status === 'sent_delayed'
+                                    ? 'Doposláno do EET:'
+                                    : 'Odesláno do EET:'}
+                                </span>
+                                <span className="font-semibold text-slate-950">
+                                  {formatDateTimeCs(receipt.eet.sentAt)}
+                                </span>
+                              </div>
+                            )}
+                            {receipt.eet.bkp && (
+                              <div>
+                                <div className="text-slate-500">BKP:</div>
+                                <div className="break-all font-medium">{receipt.eet.bkp}</div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    )}
+
+                    {!isOfflineVariant && receipt.linkedStorno && (
+                      <>
+                        <div className="my-3 border-t border-dashed border-rose-400" />
+                        <div className="text-center text-[11px] font-bold text-rose-800">
+                          EET — STORNO TRŽBY (2. ZÁZNAM)
+                        </div>
+                        <div className="mt-1 space-y-1 text-[10px] leading-snug text-slate-800">
+                          <div className="flex justify-between">
+                            <span>Storno doklad:</span>
+                            <span className="font-semibold text-rose-800">
+                              {receipt.linkedStorno.receiptNumber}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Čas storna:</span>
+                            <span>{formatDateTimeCs(receipt.linkedStorno.createdAt)}</span>
+                          </div>
+                          {receipt.linkedStorno.totalAmount !== null && (
+                            <div className="flex justify-between">
+                              <span>Částka storna:</span>
+                              <span className="font-semibold text-rose-800">
+                                {formatCzkFixed(receipt.linkedStorno.totalAmount)}
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex justify-between">
+                            <span>Prostředí / Stav:</span>
+                            <span>
+                              {receipt.linkedStorno.eet.environment === 'production'
+                                ? 'Ostré'
+                                : 'Playground'}{' '}
+                              · {eetDeliveryStatusLabel(receipt.linkedStorno.eet.status)}
+                            </span>
+                          </div>
+                          {receipt.linkedStorno.eet.fik ? (
+                            <div>
+                              <div className="text-slate-500">FIK (storno):</div>
+                              <div className="break-all font-semibold text-slate-950">
+                                {receipt.linkedStorno.eet.fik}
+                              </div>
+                            </div>
+                          ) : (
+                            <div>
+                              <div
+                                className={`font-semibold ${
+                                  receipt.linkedStorno.eet.status === 'expired_offline'
+                                    ? 'text-rose-800'
+                                    : 'text-amber-800'
+                                }`}
+                              >
+                                {receipt.linkedStorno.eet.status === 'expired_offline'
+                                  ? 'FIK storna nepřidělen (vypršela 48h lhůta)'
+                                  : 'FIK storna nepřidělen (offline fronta)'}
+                              </div>
+                              {receipt.linkedStorno.eet.pkp && (
+                                <>
+                                  <div className="mt-1 text-slate-500">PKP (storno):</div>
+                                  <div className="break-all text-[9px]">
+                                    {receipt.linkedStorno.eet.pkp}
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          )}
+                          {receipt.linkedStorno.eet.generatedOfflineAt && (
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">Storno offline od:</span>
+                              <span>
+                                {formatDateTimeCs(receipt.linkedStorno.eet.generatedOfflineAt)}
+                              </span>
+                            </div>
+                          )}
+                          {receipt.linkedStorno.eet.sentAt && (
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">
+                                {receipt.linkedStorno.eet.status === 'sent_delayed'
+                                  ? 'Storno doposláno do EET:'
+                                  : 'Storno odesláno do EET:'}
+                              </span>
+                              <span className="font-semibold text-rose-900">
+                                {formatDateTimeCs(receipt.linkedStorno.eet.sentAt)}
+                              </span>
+                            </div>
+                          )}
+                          {receipt.linkedStorno.eet.bkp && (
+                            <div>
+                              <div className="text-slate-500">BKP (storno):</div>
+                              <div className="break-all font-medium">
+                                {receipt.linkedStorno.eet.bkp}
+                              </div>
+                            </div>
+                          )}
+                          <div className="pt-1 text-center">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEetRecordChoice('storno');
+                                setInspectorTab('eet');
+                              }}
+                              className="font-sans text-[10px] font-semibold text-rose-700 underline hover:text-rose-900"
+                            >
+                              Zobrazit XML a čas 2. EET záznamu (storno)
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {customer.receiptFooter && (
+                      <div className="mt-4 border-t border-dashed border-slate-400 pt-3 text-center text-[11px] text-slate-700">
+                        {customer.receiptFooter}
+                      </div>
+                    )}
+                  </div>
+                  <div className={`receipt-serrated h-3 w-full ${paperWidthClass}`} />
+                </div>
+              );
+            };
+
+            return (
+              <div
+                className={
+                  variantsToRender.length === 2
+                    ? 'mx-auto grid max-w-3xl gap-5 md:grid-cols-2'
+                    : 'mx-auto'
+                }
+              >
+                {variantsToRender.map((v) => renderThermalPaper(v))}
+              </div>
+            );
+          })()}
 
           {/* Clear explanation when receipt is waiting in the EET queue */}
           {receipt.eet.status === 'pending_offline' && (
