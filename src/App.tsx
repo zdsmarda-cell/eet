@@ -530,6 +530,17 @@ export default function App() {
     [setActiveTab]
   );
 
+  const handleReturnToPosSale = useCallback(() => {
+    setSelectedReceipt(null);
+    try {
+      window.sessionStorage.setItem('trhkasa_pos_subtab_v1', 'sale');
+    } catch {
+      // ignore
+    }
+    setPosSubTabRequest({ tab: 'sale', nonce: Date.now() });
+    setActiveTab('pos');
+  }, [setActiveTab]);
+
   // 0. Session restore spinner on page reload
   if (restoringSession) {
     return (
@@ -813,6 +824,7 @@ export default function App() {
           customer={customer}
           printerState={printerState}
           onClose={() => setSelectedReceipt(null)}
+          onReturnToPos={handleReturnToPosSale}
           onPrintWifi={handlePrintWifi}
           onResendEet={handleResendEet}
           onStorno={handleStorno}

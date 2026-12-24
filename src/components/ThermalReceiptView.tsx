@@ -13,6 +13,7 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  Store,
   Wifi,
   X,
 } from 'lucide-react';
@@ -34,6 +35,7 @@ interface ThermalReceiptViewProps {
   customer: CustomerProfile;
   printerState: PrinterConnectionState;
   onClose: () => void;
+  onReturnToPos: () => void;
   onPrintWifi: (receipt: ReceiptDetail) => Promise<void>;
   onResendEet: (receipt: ReceiptDetail, targetReceiptId?: string) => Promise<void>;
   onStorno: (receipt: ReceiptDetail) => Promise<void>;
@@ -45,6 +47,7 @@ export function ThermalReceiptView({
   customer,
   printerState,
   onClose,
+  onReturnToPos,
   onPrintWifi,
   onResendEet,
   onStorno,
@@ -219,10 +222,10 @@ export function ThermalReceiptView({
       }}
     >
       <div className="flex max-h-[94vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-[#f4f5f7] shadow-2xl sm:rounded-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-white px-5 py-3.5">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="font-display text-base font-bold text-slate-900">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-3.5 sm:px-5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-base font-bold text-slate-900 truncate">
                 Doklad {receipt.receiptNumber}
               </h2>
               {receipt.printedAt && (
@@ -232,18 +235,28 @@ export function ThermalReceiptView({
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-500">
+            <p className="truncate text-xs text-slate-500">
               {formatDateTimeCs(receipt.createdAt)} · {eetDeliveryStatusLabel(receipt.eet.status)}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Zavřít náhled dokladu"
-            className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onReturnToPos}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-teal-800 whitespace-nowrap"
+            >
+              <Store className="h-3.5 w-3.5 shrink-0" />
+              <span>Pokladna · další</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Zavřít náhled dokladu"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
@@ -1167,13 +1180,26 @@ export function ThermalReceiptView({
             <p className="mt-1 text-xs text-slate-500">
               Doklad {receipt.receiptNumber} · {customer.stallName}
             </p>
-            <button
-              type="button"
-              onClick={() => setZoomedQr(null)}
-              className="mt-5 min-h-[46px] w-full rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800"
-            >
-              Zavřít QR kód
-            </button>
+            <div className="mt-5 space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setZoomedQr(null);
+                  onReturnToPos();
+                }}
+                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white hover:bg-teal-800"
+              >
+                <Store className="h-4 w-4 shrink-0" />
+                <span>Pokladna · další účtenka</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoomedQr(null)}
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-800 hover:bg-slate-50"
+              >
+                Zpět na náhled dokladu
+              </button>
+            </div>
           </div>
         </div>
       )}
