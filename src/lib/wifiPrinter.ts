@@ -1475,6 +1475,12 @@ export async function printReceiptOnWifi(
   const state = deriveWifiPrinterState(customer);
   const mode = state.effectiveMode;
 
+  const markPrintedIfOnline = async () => {
+    if (!receipt.isOfflinePending) {
+      await apiClient.markReceiptPrinted(receipt.id).catch(() => undefined);
+    }
+  };
+
   if (mode === 'epson_epos') {
     const bytes = buildReceiptEscPos(receipt, customer, { includeCut: false });
     const res = await printEscPosViaEpsonEpos({
@@ -1485,7 +1491,7 @@ export async function printReceiptOnWifi(
       bytes,
     });
     if (res.ok) {
-      await apiClient.markReceiptPrinted(receipt.id).catch(() => undefined);
+      await markPrintedIfOnline();
       return {
         ok: true,
         printedAt: new Date().toISOString(),
@@ -1497,7 +1503,7 @@ export async function printReceiptOnWifi(
 
   if (mode === 'virtual') {
     await new Promise((resolve) => window.setTimeout(resolve, 200));
-    await apiClient.markReceiptPrinted(receipt.id).catch(() => undefined);
+    await markPrintedIfOnline();
     return {
       ok: true,
       printedAt: new Date().toISOString(),
@@ -1508,7 +1514,7 @@ export async function printReceiptOnWifi(
   if (mode === 'rawbt') {
     const bytes = buildReceiptEscPos(receipt, customer);
     const res = printEscPosViaRawBt(bytes);
-    await apiClient.markReceiptPrinted(receipt.id).catch(() => undefined);
+    await markPrintedIfOnline();
     return {
       ok: res.ok,
       printedAt: new Date().toISOString(),
@@ -1525,7 +1531,7 @@ export async function printReceiptOnWifi(
       bytes,
     });
     if (res.ok) {
-      await apiClient.markReceiptPrinted(receipt.id).catch(() => undefined);
+      await markPrintedIfOnline();
       return {
         ok: true,
         printedAt: new Date().toISOString(),
@@ -1536,6 +1542,13 @@ export async function printReceiptOnWifi(
   }
 
   if (mode === 'tcp') {
+    if (receipt.isOfflinePending) {
+      return {
+        ok: false,
+        message:
+          'Vzdálený serverový TCP tisk vyžaduje internet. Pro tisk v offline režimu použijte přímý WiFi tisk Epson ePOS, lokální můstek, RawBT nebo AirPrint.',
+      };
+    }
     try {
       const res = await apiClient.printReceiptWifiTcp(receipt.id);
       return { ok: true, printedAt: res.printedAt, message: res.message };
@@ -1553,7 +1566,7 @@ export async function printReceiptOnWifi(
   // mode === 'browser' (OS WiFi / AirPrint / Android Mopria)
   try {
     await printReceiptViaBrowserWifi(receipt, customer);
-    await apiClient.markReceiptPrinted(receipt.id).catch(() => undefined);
+    await markPrintedIfOnline();
     return {
       ok: true,
       printedAt: new Date().toISOString(),

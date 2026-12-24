@@ -254,6 +254,7 @@ const SCHEMA_STATEMENTS = [
     id_pokl VARCHAR(32) NOT NULL DEFAULT 'POKL-01',
     receipt_number VARCHAR(32) NOT NULL,
     variable_symbol VARCHAR(16) NULL,
+    client_offline_id VARCHAR(64) NULL,
     created_at DATETIME(3) NOT NULL,
     sale_date DATE NOT NULL,
     sale_month CHAR(7) NOT NULL,
@@ -287,6 +288,7 @@ const SCHEMA_STATEMENTS = [
     INDEX idx_rcp_cust_month (customer_id, sale_month, created_at),
     INDEX idx_rcp_cust_eet (customer_id, eet_status),
     UNIQUE KEY uq_rcp_cust_vs (customer_id, variable_symbol),
+    UNIQUE KEY uq_rcp_cust_offline_id (customer_id, client_offline_id),
     CONSTRAINT fk_rcp_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE,
     CONSTRAINT fk_rcp_register FOREIGN KEY (register_id) REFERENCES registers(id) ON DELETE SET NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_czech_ci`,
@@ -406,9 +408,23 @@ export class MariaDbRepository implements DataStore {
       await conn.execute(
         'ALTER TABLE receipts ADD COLUMN IF NOT EXISTS variable_symbol VARCHAR(16) NULL AFTER receipt_number'
       );
+      await conn.execute(
+        'ALTER TABLE receipts ADD COLUMN IF NOT EXISTS client_offline_id VARCHAR(64) NULL AFTER variable_symbol'
+      );
       try {
         await conn.execute(
           'ALTER TABLE receipts ADD UNIQUE INDEX uq_rcp_cust_vs (customer_id, variable_symbol)'
+        );
+      } catch (idxErr) {
+        const errno = (idxErr as { errno?: number; code?: string })?.errno;
+        const code = (idxErr as { code?: string })?.code;
+        if (errno !== 1061 && code !== 'ER_DUP_KEYNAME') {
+          throw idxErr;
+        }
+      }
+      try {
+        await conn.execute(
+          'ALTER TABLE receipts ADD UNIQUE INDEX uq_rcp_cust_offline_id (customer_id, client_offline_id)'
         );
       } catch (idxErr) {
         const errno = (idxErr as { errno?: number; code?: string })?.errno;
@@ -1344,14 +1360,14 @@ export class MariaDbRepository implements DataStore {
       await conn.execute(
         `INSERT INTO receipts (
           id, customer_id, register_id, register_name, id_provoz, id_pokl,
-          receipt_number, variable_symbol, created_at, sale_date, sale_month,
+          receipt_number, variable_symbol, client_offline_id, created_at, sale_date, sale_month,
           total_amount, is_summary_only, payment_method, cash_received, cash_change,
           is_vat_payer_snapshot, eet_requested, eet_status, eet_environment, eet_mode,
           eet_fik, eet_bkp, eet_pkp, eet_generated_offline_at, eet_sent_at,
           eet_attempts, eet_last_error, eet_xml_payload, eet_json_payload, eet_response_xml,
           is_storno, storno_of_receipt_number, stornoed_by_receipt_no,
           qr_payload, spayd_payload, printed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           receipt.id,
           customerId,
@@ -1361,6 +1377,7 @@ export class MariaDbRepository implements DataStore {
           receipt.idPokl,
           receipt.receiptNumber,
           receipt.variableSymbol ?? null,
+          receipt.clientOfflineId ?? null,
           toMysqlDateTime(receipt.createdAt),
           receipt.saleDate,
           receipt.saleMonth,
@@ -1495,6 +1512,7 @@ export class MariaDbRepository implements DataStore {
         id: rid,
         receiptNumber: String(r.receipt_number),
         variableSymbol: r.variable_symbol ? String(r.variable_symbol) : undefined,
+        clientOfflineId: r.client_offline_id ? String(r.client_offline_id) : undefined,
         createdAt: toIso(r.created_at),
         saleDate: toDateOnly(r.sale_date),
         saleMonth: String(r.sale_month),
@@ -1570,6 +1588,18 @@ export class MariaDbRepository implements DataStore {
       }
     }
     return detail;
+  }
+
+  async findReceiptByClientOfflineId(
+    customerId: string,
+    clientOfflineId: string
+  ): Promise<ReceiptDetail | null> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      'SELECT id FROM receipts WHERE customer_id = ? AND client_offline_id = ? LIMIT 1',
+      [customerId, clientOfflineId]
+    );
+    if (rows.length === 0) return null;
+    return this.getReceiptDetail(customerId, String(rows[0].id));
   }
 
   async updateReceipt(

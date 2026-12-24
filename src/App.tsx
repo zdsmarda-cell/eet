@@ -1,13 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
+  CloudUpload,
   Loader2,
+  Lock,
   LogOut,
   Package,
+  RefreshCw,
   Settings,
   Store,
   Wifi,
+  WifiOff,
 } from 'lucide-react';
 import type {
   AdminUserItem,
@@ -22,7 +26,24 @@ import type {
   RegisterItem,
   WifiPrinterMode,
 } from './types';
-import { apiClient, SESSION_INACTIVITY_LIMIT_MS } from './lib/apiClient';
+import {
+  apiClient,
+  isNetworkError,
+  SESSION_INACTIVITY_LIMIT_MS,
+} from './lib/apiClient';
+import {
+  buildOfflineReceiptEntry,
+  enqueueOfflineReceipt,
+  getOfflineReceiptById,
+  listOfflineReceipts,
+  loadOfflineCatalog,
+  markOfflineReceiptPrinted,
+  removeOfflineReceipt,
+  saveOfflineCatalog,
+  updateOfflineReceiptSyncError,
+  type OfflineQueuedReceipt,
+} from './lib/offlineStore';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { localizeErrorMessage } from './lib/validation';
 import {
   deriveWifiPrinterState,
@@ -88,6 +109,12 @@ export default function App() {
   const [devicePrinterRevision, setDevicePrinterRevision] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Offline resilience state: cached catalog timestamp & local queued receipts on disk
+  const [offlineQueue, setOfflineQueue] = useState<OfflineQueuedReceipt[]>([]);
+  const [offlineCatalogCachedAt, setOfflineCatalogCachedAt] = useState<string | null>(null);
+  const [syncingOffline, setSyncingOffline] = useState(false);
+  const syncInFlightRef = useRef(false);
+
   const printerState = useMemo(
     () => deriveWifiPrinterState(customer, printerLastError),
     [customer, printerLastError, devicePrinterRevision]
@@ -103,6 +130,119 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, [toast]);
 
+  const refreshOfflineQueueState = useCallback(async (customerId: string) => {
+    const queued = await listOfflineReceipts(customerId);
+    setOfflineQueue(queued);
+    return queued;
+  }, []);
+
+  const preloadOfflineCatalog = useCallback(async (customerId: string) => {
+    try {
+      const snapshot = await apiClient.getOfflineCatalog();
+      if (snapshot.customerId === customerId) {
+        await saveOfflineCatalog(snapshot);
+        setOfflineCatalogCachedAt(snapshot.cachedAt);
+        setRegisters(snapshot.registers);
+      }
+    } catch {
+      // If offline, hydrate registers & timestamp from previously cached catalog on disk
+      const cached = await loadOfflineCatalog(customerId);
+      if (cached) {
+        setOfflineCatalogCachedAt(cached.cachedAt);
+        setRegisters((prev) => (prev.length > 0 ? prev : cached.registers));
+      }
+    }
+  }, []);
+
+  const syncOfflineQueue = useCallback(
+    async (opts?: { silentWhenEmpty?: boolean }) => {
+      if (!customer) return;
+      if (customer.role === 'admin' && !impersonatingAdmin) return;
+      if (syncInFlightRef.current) return;
+
+      const queued = await listOfflineReceipts(customer.id);
+      setOfflineQueue(queued);
+      if (queued.length === 0) {
+        if (!opts?.silentWhenEmpty) {
+          showToast('Všechny účtenky jsou již synchronizovány se serverem.');
+        }
+        return;
+      }
+
+      syncInFlightRef.current = true;
+      setSyncingOffline(true);
+      let syncedCount = 0;
+      let eetSentCount = 0;
+      let stoppedOnNetworkError = false;
+
+      try {
+        for (const entry of queued) {
+          try {
+            const saved = await apiClient.createReceipt({
+              ...entry.payload,
+              clientOfflineId: entry.clientOfflineId,
+              offlineCreatedAt: entry.createdAt,
+              printedAt: entry.receipt.printedAt,
+            });
+            await removeOfflineReceipt(customer.id, entry.clientOfflineId);
+            syncedCount += 1;
+            if (saved.eet.status === 'sent_immediate' || saved.eet.status === 'sent_delayed') {
+              eetSentCount += 1;
+            }
+            setSelectedReceipt((curr) =>
+              curr && curr.clientOfflineId === entry.clientOfflineId ? saved : curr
+            );
+          } catch (err) {
+            if (isNetworkError(err)) {
+              stoppedOnNetworkError = true;
+              break;
+            }
+            await updateOfflineReceiptSyncError(
+              customer.id,
+              entry.clientOfflineId,
+              localizeErrorMessage(err, 'Nepodařilo se přenést účtenku na server.')
+            );
+          }
+        }
+
+        const remaining = await refreshOfflineQueueState(customer.id);
+        if (syncedCount > 0) {
+          setDataRevision((r) => r + 1);
+          void preloadOfflineCatalog(customer.id);
+          const eetPart =
+            eetSentCount > 0 ? ` (${eetSentCount} zaevidováno v EET)` : '';
+          const remainPart =
+            remaining.length > 0 ? ` · Zbývá ${remaining.length}.` : '.';
+          showToast(
+            `Synchronizováno ${syncedCount} offline ${
+              syncedCount === 1 ? 'účtenka' : syncedCount < 5 ? 'účtenky' : 'účtenek'
+            } na server${eetPart}${remainPart}`
+          );
+        } else if (!stoppedOnNetworkError && remaining.length > 0 && !opts?.silentWhenEmpty) {
+          showToast('Některé offline účtenky se nepodařilo přenést na server.');
+        }
+      } finally {
+        syncInFlightRef.current = false;
+        setSyncingOffline(false);
+      }
+    },
+    [customer, impersonatingAdmin, preloadOfflineCatalog, refreshOfflineQueueState, showToast]
+  );
+
+  const isCustomerWorkspace = Boolean(customer) && (customer?.role !== 'admin' || Boolean(impersonatingAdmin));
+
+  const handleOnlineRecovered = useCallback(() => {
+    if (!customer || !isCustomerWorkspace) return;
+    void syncOfflineQueue({ silentWhenEmpty: true });
+    void preloadOfflineCatalog(customer.id);
+  }, [customer, isCustomerWorkspace, preloadOfflineCatalog, syncOfflineQueue]);
+
+  const { isOffline, checkingConnection, checkConnectionNow } = useOnlineStatus({
+    enabled: Boolean(customer),
+    hasPendingQueue: offlineQueue.length > 0,
+    onReconnect: handleOnlineRecovered,
+  });
+
   useEffect(() => {
     apiClient.configureCallbacks({
       onSessionChange: (info) => {
@@ -114,6 +254,8 @@ export default function App() {
         setImpersonatingAdmin(null);
         setTokenExpiresAt(null);
         setSelectedReceipt(null);
+        setOfflineQueue([]);
+        setOfflineCatalogCachedAt(null);
         setReceiptFilters(createDefaultReceiptFilters());
         showToast('Platnost JWT relace vypršela. Přihlaste se prosím znovu.');
       },
@@ -125,9 +267,42 @@ export default function App() {
       const list = await apiClient.getRegisters();
       setRegisters(list);
     } catch {
-      // non-fatal
+      if (customer) {
+        const cached = await loadOfflineCatalog(customer.id);
+        if (cached) setRegisters(cached.registers);
+      }
     }
-  }, []);
+  }, [customer]);
+
+  // Preload full active catalog + registers + local offline queue whenever customer logs in or catalog changes
+  useEffect(() => {
+    if (!customer || !isCustomerWorkspace) {
+      setOfflineQueue([]);
+      setOfflineCatalogCachedAt(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const cached = await loadOfflineCatalog(customer.id);
+      if (!cancelled && cached) {
+        setOfflineCatalogCachedAt(cached.cachedAt);
+        setRegisters((prev) => (prev.length > 0 ? prev : cached.registers));
+      }
+      const queued = await listOfflineReceipts(customer.id);
+      if (!cancelled) {
+        setOfflineQueue(queued);
+      }
+      if (!cancelled && !isOffline) {
+        await preloadOfflineCatalog(customer.id);
+        if (!cancelled && queued.length > 0) {
+          void syncOfflineQueue({ silentWhenEmpty: true });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [customer?.id, isCustomerWorkspace, catalogRevision, isOffline, preloadOfflineCatalog, syncOfflineQueue]);
 
   // Restore persisted session on page load / refresh (valid until logout or 24h inactivity)
   useEffect(() => {
@@ -321,9 +496,14 @@ export default function App() {
 
   const handleSelectRegister = useCallback(
     async (registerId: string) => {
+      if (isOffline) {
+        setCustomer((curr) => (curr ? { ...curr, activeRegisterId: registerId } : curr));
+        showToast('Aktivní pokladna přepnuta lokálně (offline režim).');
+        return;
+      }
       await handleSaveSettings({ activeRegisterId: registerId });
     },
-    [handleSaveSettings]
+    [handleSaveSettings, isOffline, showToast]
   );
 
   const handlePrintWifi = useCallback(
@@ -331,11 +511,14 @@ export default function App() {
       if (!customer) return;
       const res = await printReceiptOnWifi(receipt, customer);
       if (res.ok) {
+        const printedAt = res.printedAt ?? new Date().toISOString();
         setPrinterLastError(null);
+        if (receipt.isOfflinePending && receipt.clientOfflineId) {
+          await markOfflineReceiptPrinted(customer.id, receipt.clientOfflineId, printedAt);
+          await refreshOfflineQueueState(customer.id);
+        }
         setSelectedReceipt((curr) =>
-          curr && curr.id === receipt.id
-            ? { ...curr, printedAt: res.printedAt ?? new Date().toISOString() }
-            : curr
+          curr && curr.id === receipt.id ? { ...curr, printedAt } : curr
         );
         setDataRevision((r) => r + 1);
       } else {
@@ -343,12 +526,17 @@ export default function App() {
       }
       showToast(res.message);
     },
-    [customer, showToast]
+    [customer, refreshOfflineQueueState, showToast]
   );
 
   const handleReprintReceiptById = useCallback(
     async (receiptId: string) => {
       if (!customer) return;
+      const offlineEntry = await getOfflineReceiptById(customer.id, receiptId);
+      if (offlineEntry) {
+        await handlePrintWifi(offlineEntry.receipt);
+        return;
+      }
       try {
         const detail = await apiClient.getReceiptDetail(receiptId);
         await handlePrintWifi(detail);
@@ -357,6 +545,58 @@ export default function App() {
       }
     },
     [customer, handlePrintWifi, showToast]
+  );
+
+  const completeOfflineSale = useCallback(
+    async (params: {
+      items: CartItem[];
+      paymentMethod: PaymentMethod;
+      cashReceived?: number;
+      eetRequested: boolean;
+      registerId?: string | null;
+      variableSymbol?: string;
+      printReceipt: boolean;
+    }): Promise<boolean> => {
+      if (!customer) return false;
+      const { printReceipt, ...receiptPayload } = params;
+      const entry = buildOfflineReceiptEntry({
+        customer,
+        registers,
+        ...receiptPayload,
+      });
+      await enqueueOfflineReceipt(entry);
+      await refreshOfflineQueueState(customer.id);
+      setSelectedReceipt(entry.receipt);
+      setDataRevision((r) => r + 1);
+
+      if (printReceipt) {
+        const printRes = await printReceiptOnWifi(entry.receipt, customer);
+        if (printRes.ok) {
+          const printedAt = printRes.printedAt ?? new Date().toISOString();
+          setPrinterLastError(null);
+          await markOfflineReceiptPrinted(customer.id, entry.clientOfflineId, printedAt);
+          await refreshOfflineQueueState(customer.id);
+          setSelectedReceipt((curr) =>
+            curr && curr.id === entry.receipt.id ? { ...curr, printedAt } : curr
+          );
+        } else {
+          setPrinterLastError(printRes.message);
+        }
+        showToast(
+          entry.receipt.eet.requested
+            ? `Offline režim · Doklad ${entry.receipt.receiptNumber} uložen lokálně (EET v offline režimu) · ${printRes.message}`
+            : `Offline režim · Doklad ${entry.receipt.receiptNumber} uložen lokálně · ${printRes.message}`
+        );
+      } else {
+        showToast(
+          entry.receipt.eet.requested
+            ? `Offline režim · Doklad ${entry.receipt.receiptNumber} uložen lokálně (EET se doposle po připojení).`
+            : `Offline režim · Doklad ${entry.receipt.receiptNumber} uložen lokálně bez tisku.`
+        );
+      }
+      return true;
+    },
+    [customer, registers, refreshOfflineQueueState, showToast]
   );
 
   const handleSaleCompleted = useCallback(
@@ -370,6 +610,11 @@ export default function App() {
       printReceipt: boolean;
     }): Promise<boolean> => {
       if (!customer) return false;
+
+      if (isOffline) {
+        return completeOfflineSale(params);
+      }
+
       try {
         const { printReceipt, ...receiptPayload } = params;
         const receipt = await apiClient.createReceipt(receiptPayload);
@@ -406,15 +651,25 @@ export default function App() {
 
         return true;
       } catch (err) {
+        if (isNetworkError(err)) {
+          return completeOfflineSale(params);
+        }
         showToast(localizeErrorMessage(err, 'Nepodařilo se uložit doklad.'));
         return false;
       }
     },
-    [customer, showToast]
+    [completeOfflineSale, customer, isOffline, showToast]
   );
 
   const handleOpenReceiptById = useCallback(
     async (receiptId: string) => {
+      if (customer) {
+        const offlineEntry = await getOfflineReceiptById(customer.id, receiptId);
+        if (offlineEntry) {
+          setSelectedReceipt(offlineEntry.receipt);
+          return;
+        }
+      }
       try {
         const detail = await apiClient.getReceiptDetail(receiptId);
         setSelectedReceipt(detail);
@@ -422,7 +677,7 @@ export default function App() {
         showToast(localizeErrorMessage(err, 'Nepodařilo se načíst detail dokladu.'));
       }
     },
-    [showToast]
+    [customer, showToast]
   );
 
   const handleResendEet = useCallback(
@@ -577,9 +832,22 @@ export default function App() {
       <div className="min-h-screen bg-[#f4f5f7] pb-10 text-slate-900">
         <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
-            <span className="font-display text-lg font-extrabold tracking-tight text-slate-950 whitespace-nowrap shrink-0">
-              TrhKasa
-            </span>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <span className="font-display text-lg font-extrabold tracking-tight text-slate-950 whitespace-nowrap shrink-0">
+                TrhKasa
+              </span>
+              {isOffline && (
+                <span
+                  role="status"
+                  aria-label="Aplikace běží v offline režimu"
+                  title="Offline režim — bez připojení k internetu"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-amber-100 px-2 py-1 text-[11px] font-bold tracking-wide text-amber-950 shadow-2xs whitespace-nowrap"
+                >
+                  <WifiOff className="h-3.5 w-3.5 text-amber-800 shrink-0" />
+                  <span>OFFLINE</span>
+                </span>
+              )}
+            </div>
 
             <span className="hidden text-xs font-medium text-slate-500 sm:inline">
               Administrátorský přehled · {customer.email}
@@ -660,14 +928,34 @@ export default function App() {
       {/* Top Bar — strict 3-zone contract */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex h-12 max-w-7xl items-center justify-between gap-8 px-4 sm:px-6 md:h-15">
-          {/* Zone 1: Single text element wordmark */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('pos')}
-            className="font-display text-lg font-extrabold tracking-tight text-slate-950 whitespace-nowrap shrink-0"
-          >
-            TrhKasa
-          </button>
+          {/* Zone 1: Wordmark + persistent left offline mode icon when offline */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab('pos')}
+              className="font-display text-lg font-extrabold tracking-tight text-slate-950 whitespace-nowrap shrink-0"
+            >
+              TrhKasa
+            </button>
+            {isOffline && (
+              <button
+                type="button"
+                role="status"
+                aria-label="Aplikace běží v offline režimu"
+                title="Offline režim — kliknutím ověříte připojení k internetu"
+                onClick={() => void checkConnectionNow()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-amber-100 px-2 py-1 text-[11px] font-bold tracking-wide text-amber-950 shadow-2xs transition-colors hover:bg-amber-200 whitespace-nowrap"
+              >
+                <WifiOff className="h-3.5 w-3.5 text-amber-800 shrink-0" />
+                <span>OFFLINE</span>
+                {offlineQueue.length > 0 && (
+                  <span className="rounded bg-amber-900 px-1 py-0.2 font-mono text-[10px] font-bold text-white tabular-nums">
+                    {offlineQueue.length}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
 
           {/* Zone 2: 4 concise single-line text nav links (Desktop) */}
           <nav
@@ -676,17 +964,35 @@ export default function App() {
           >
             {navItems.map(({ id, label }) => {
               const active = activeTab === id;
+              const lockedOffline = isOffline && id !== 'pos';
               return (
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setActiveTab(id)}
-                  className={`relative py-1 transition-colors whitespace-nowrap shrink-0 ${
-                    active ? 'font-semibold text-teal-800' : 'text-slate-600 hover:text-slate-950'
+                  disabled={lockedOffline}
+                  title={
+                    lockedOffline
+                      ? 'V offline režimu je dostupná pouze Pokladna (prodej a lokální účtenky).'
+                      : undefined
+                  }
+                  onClick={() => {
+                    if (lockedOffline) {
+                      showToast('V offline režimu je dostupná pouze Pokladna.');
+                      return;
+                    }
+                    setActiveTab(id);
+                  }}
+                  className={`relative inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 ${
+                    lockedOffline
+                      ? 'cursor-not-allowed text-slate-300'
+                      : active
+                        ? 'font-semibold text-teal-800'
+                        : 'text-slate-600 hover:text-slate-950'
                   }`}
                 >
-                  {label}
-                  {active && (
+                  {lockedOffline && <Lock className="h-3.5 w-3.5" />}
+                  <span>{label}</span>
+                  {active && !lockedOffline && (
                     <span className="absolute right-0 bottom-0 left-0 h-0.5 rounded-full bg-teal-700" />
                   )}
                 </button>
@@ -727,6 +1033,87 @@ export default function App() {
         </div>
       </header>
 
+      {/* Offline / Pending Sync Banner — visible ONLY when offline or local receipts await upload */}
+      {(isOffline || offlineQueue.length > 0 || syncingOffline) && (
+        <div
+          className={`border-b ${
+            isOffline
+              ? 'border-amber-300 bg-amber-50 text-amber-950'
+              : 'border-teal-200 bg-teal-50 text-teal-950'
+          }`}
+        >
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 sm:px-6">
+            <div className="flex items-center gap-2.5 text-xs">
+              {isOffline ? (
+                <WifiOff className="h-4 w-4 shrink-0 text-amber-700" />
+              ) : (
+                <CloudUpload className="h-4 w-4 shrink-0 text-teal-700" />
+              )}
+              <div>
+                {isOffline ? (
+                  <>
+                    <span className="font-bold">Offline režim — bez připojení k internetu.</span>{' '}
+                    <span>
+                      Pokladna funguje z uloženého sortimentu, EET se tiskne v offline režimu a
+                      účtenky se ukládají na zařízení.
+                    </span>
+                    {offlineQueue.length > 0 && (
+                      <span className="ml-1.5 inline-flex items-center rounded-md bg-amber-200/80 px-1.5 py-0.5 font-mono text-[11px] font-bold text-amber-950 tabular-nums">
+                        Čeká na přenos: {offlineQueue.length}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <span className="font-bold">
+                      {syncingOffline
+                        ? 'Synchronizuji offline účtenky na server…'
+                        : `Připojení obnoveno · ${offlineQueue.length} ${
+                            offlineQueue.length === 1
+                              ? 'offline účtenka čeká'
+                              : offlineQueue.length < 5
+                                ? 'offline účtenky čekají'
+                                : 'offline účtenek čeká'
+                          } na přenos na server (včetně EET).`}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {isOffline ? (
+                <button
+                  type="button"
+                  disabled={checkingConnection}
+                  onClick={() => void checkConnectionNow()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60 whitespace-nowrap"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${checkingConnection ? 'animate-spin' : ''}`}
+                  />
+                  <span>{checkingConnection ? 'Ověřuji…' : 'Zkusit připojení'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={syncingOffline}
+                  onClick={() => void syncOfflineQueue()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncingOffline ? 'animate-spin' : ''}`} />
+                  <span>
+                    {syncingOffline
+                      ? 'Odesílám…'
+                      : `Synchronizovat nyní (${offlineQueue.length})`}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <main>
         {activeTab === 'pos' && (
           <PosView
@@ -737,6 +1124,9 @@ export default function App() {
             dataRevision={dataRevision}
             receiptFilters={receiptFilters}
             requestedSubTab={posSubTabRequest}
+            isOffline={isOffline}
+            offlineReceipts={offlineQueue}
+            offlineCatalogCachedAt={offlineCatalogCachedAt}
             onReceiptFiltersChange={setReceiptFilters}
             onSelectRegister={handleSelectRegister}
             onSaleCompleted={handleSaleCompleted}
@@ -748,7 +1138,44 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'admin' && (
+        {activeTab !== 'pos' && isOffline && (
+          <div className="mx-auto max-w-xl px-4 py-12 sm:px-6">
+            <div className="rounded-2xl border border-amber-200 bg-white p-6 text-center shadow-xs">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-800">
+                <WifiOff className="h-6 w-6" />
+              </div>
+              <h1 className="mt-4 font-display text-lg font-bold text-slate-900">
+                Sekce není dostupná bez internetu
+              </h1>
+              <p className="mt-2 text-sm text-slate-600">
+                Při výpadku internetu zůstává plně funkční <strong>Pokladna</strong> — můžete
+                prodávat zboží z uloženého sortimentu, tisknout účtenky v offline režimu EET a po
+                obnovení připojení se vše automaticky přenese na server.
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('pos')}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white hover:bg-teal-800"
+                >
+                  <Store className="h-4 w-4" />
+                  <span>Přejít do Pokladny</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={checkingConnection}
+                  onClick={() => void checkConnectionNow()}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-4 w-4 ${checkingConnection ? 'animate-spin' : ''}`} />
+                  <span>{checkingConnection ? 'Ověřuji spojení…' : 'Zkusit znovu připojit'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'admin' && !isOffline && (
           <AdminView
             customer={customer}
             registers={registers}
@@ -769,7 +1196,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'catalog' && (
+        {activeTab === 'catalog' && !isOffline && (
           <CatalogView
             customer={customer}
             onCatalogChanged={() => setCatalogRevision((r) => r + 1)}
@@ -777,7 +1204,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'settings' && (
+        {activeTab === 'settings' && !isOffline && (
           <SettingsView
             customer={customer}
             registers={registers}
@@ -799,16 +1226,32 @@ export default function App() {
         <div className="grid h-14 grid-cols-4 items-center">
           {navItems.map(({ id, label, Icon }) => {
             const active = activeTab === id;
+            const lockedOffline = isOffline && id !== 'pos';
             return (
               <button
                 key={id}
                 type="button"
-                onClick={() => setActiveTab(id)}
+                disabled={lockedOffline}
+                onClick={() => {
+                  if (lockedOffline) {
+                    showToast('V offline režimu je dostupná pouze Pokladna.');
+                    return;
+                  }
+                  setActiveTab(id);
+                }}
                 className={`flex h-full flex-col items-center justify-center gap-0.5 transition-colors ${
-                  active ? 'text-teal-700' : 'text-slate-500 hover:text-slate-900'
+                  lockedOffline
+                    ? 'cursor-not-allowed text-slate-300'
+                    : active
+                      ? 'text-teal-700'
+                      : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
-                <Icon className="h-5 w-5" strokeWidth={active ? 2.4 : 1.9} />
+                {lockedOffline ? (
+                  <Lock className="h-4 w-4" />
+                ) : (
+                  <Icon className="h-5 w-5" strokeWidth={active ? 2.4 : 1.9} />
+                )}
                 <span className="text-[11px] font-medium tracking-tight whitespace-nowrap">
                   {label}
                 </span>
@@ -840,6 +1283,39 @@ export default function App() {
           onClose={() => setPrinterModalOpen(false)}
           onToast={showToast}
         />
+      )}
+
+      {/* Persistent fixed bottom-left offline indicator (always visible while offline) */}
+      {isOffline && (
+        <button
+          type="button"
+          role="status"
+          aria-live="polite"
+          disabled={checkingConnection}
+          onClick={() => void checkConnectionNow()}
+          title="Offline režim — bez připojení k internetu. Kliknutím ověříte spojení."
+          className="fixed bottom-16 left-3 z-40 inline-flex items-center gap-2 rounded-xl border border-amber-400 bg-amber-950 px-3 py-2 text-xs font-bold text-amber-50 shadow-lg transition-transform hover:bg-amber-900 active:scale-95 disabled:opacity-75 md:bottom-4 md:left-4"
+        >
+          <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-amber-400/20 text-amber-300">
+            <WifiOff className="h-4 w-4" />
+          </span>
+          <span className="flex flex-col items-start leading-tight">
+            <span>Offline režim</span>
+            <span className="text-[10px] font-medium text-amber-200 tabular-nums">
+              {checkingConnection
+                ? 'Ověřuji spojení…'
+                : offlineQueue.length > 0
+                  ? `${offlineQueue.length} ${
+                      offlineQueue.length === 1
+                        ? 'doklad čeká'
+                        : offlineQueue.length < 5
+                          ? 'doklady čekají'
+                          : 'dokladů čeká'
+                    } na přenos`
+                  : 'Pouze lokální pokladna'}
+            </span>
+          </span>
+        </button>
       )}
 
       {toast && (

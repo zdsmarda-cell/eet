@@ -165,6 +165,10 @@ export interface DataStore {
     updater: (r: ReceiptDetail) => ReceiptDetail
   ): Promise<ReceiptDetail | null>;
   getReceiptDetail(customerId: string, receiptId: string): Promise<ReceiptDetail | null>;
+  findReceiptByClientOfflineId(
+    customerId: string,
+    clientOfflineId: string
+  ): Promise<ReceiptDetail | null>;
   listAvailableMonths(customerId: string): Promise<string[]>;
   listDaySummaries(
     customerId: string,
@@ -261,6 +265,8 @@ const localJsonStore: DataStore = {
     localRepo.updateReceipt(customerId, receiptId, updater),
   getReceiptDetail: async (customerId, receiptId) =>
     localRepo.getReceiptDetail(customerId, receiptId),
+  findReceiptByClientOfflineId: async (customerId, clientOfflineId) =>
+    localRepo.findReceiptByClientOfflineId(customerId, clientOfflineId),
   listAvailableMonths: async (customerId) => localRepo.listAvailableMonths(customerId),
   listDaySummaries: async (customerId, month, filters) =>
     localRepo.listDaySummaries(customerId, month, filters),

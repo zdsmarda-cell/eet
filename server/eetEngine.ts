@@ -519,6 +519,7 @@ export async function processServerEetSubmission(params: {
   firstSubmission: boolean;
   existingRecord?: EetRecord;
   environmentOverride?: EetEnvironment;
+  offlineCreatedAt?: string;
 }): Promise<EetRecord> {
   const {
     customer,
@@ -532,6 +533,7 @@ export async function processServerEetSubmission(params: {
     firstSubmission,
     existingRecord,
     environmentOverride,
+    offlineCreatedAt,
   } = params;
 
   const env: EetEnvironment =
@@ -674,6 +676,26 @@ export async function processServerEetSubmission(params: {
     return markReceiptEetExpired(existingRecord, nowIso);
   }
 
+  if (offlineCreatedAt && isReceiptEetExpired(offlineCreatedAt)) {
+    const expiredBase: EetRecord = {
+      requested: true,
+      status: 'pending_offline',
+      environment: env,
+      mode: customer.eetMode,
+      generatedOfflineAt: offlineCreatedAt,
+      attempts: 0,
+      structuredData,
+      xmlPayload: unsignedPreviewXml,
+      jsonPayload: buildEetJsonPayload({
+        sentToEet: false,
+        signed: false,
+        note: 'Offline účtenka byla synchronizována po uplynutí zákonné 48hodinové lhůty EET.',
+      }),
+      transmissions: [],
+    };
+    return markReceiptEetExpired(expiredBase, nowIso);
+  }
+
   const attempts = (existingRecord?.attempts ?? 0) + 1;
   const prevLogs: EetTransmissionLog[] = existingRecord?.transmissions ?? [];
 
@@ -728,7 +750,7 @@ export async function processServerEetSubmission(params: {
       mode: customer.eetMode,
       bkp,
       pkp,
-      generatedOfflineAt: existingRecord?.generatedOfflineAt ?? nowIso,
+      generatedOfflineAt: existingRecord?.generatedOfflineAt ?? offlineCreatedAt ?? nowIso,
       attempts,
       lastError: errMsg,
       structuredData,
@@ -826,9 +848,11 @@ export async function processServerEetSubmission(params: {
   });
 
   const certSubject = parsedCert.subjectCn || envCertFileName || 'Pokladní certifikát';
-  const wasPreviouslyOffline = Boolean(existingRecord?.generatedOfflineAt) || !firstSubmission;
+  const wasPreviouslyOffline =
+    Boolean(existingRecord?.generatedOfflineAt) || Boolean(offlineCreatedAt) || !firstSubmission;
 
-  const timeoutMs = firstSubmission ? EET_IMMEDIATE_TIMEOUT_MS : EET_RETRY_TIMEOUT_MS;
+  const timeoutMs =
+    firstSubmission && !offlineCreatedAt ? EET_IMMEDIATE_TIMEOUT_MS : EET_RETRY_TIMEOUT_MS;
 
   try {
     const { httpStatus, responseText } = await postSoapToEet(
@@ -887,7 +911,7 @@ export async function processServerEetSubmission(params: {
         fik: parsed.pok,
         bkp,
         pkp,
-        generatedOfflineAt: existingRecord?.generatedOfflineAt,
+        generatedOfflineAt: existingRecord?.generatedOfflineAt ?? offlineCreatedAt,
         sentAt: parsed.datPrij || nowIso,
         attempts,
         structuredData,

@@ -203,12 +203,14 @@ export function ThermalReceiptView({
         .join(' ') + (escPosBytes.length > 128 ? ` … (+${escPosBytes.length - 128} B)` : '')
     : '';
 
-  const stornoEligibility = getReceiptStornoEligibility({
-    createdAt: receipt.createdAt,
-    eetStatus: receipt.eet.status,
-    isStorno: receipt.isStorno,
-    stornoedByReceiptNumber: receipt.stornoedByReceiptNumber,
-  });
+  const stornoEligibility = receipt.isOfflinePending
+    ? { allowed: false, reason: 'Nejprve je nutné synchronizovat offline doklad na server.' }
+    : getReceiptStornoEligibility({
+        createdAt: receipt.createdAt,
+        eetStatus: receipt.eet.status,
+        isStorno: receipt.isStorno,
+        stornoedByReceiptNumber: receipt.stornoedByReceiptNumber,
+      });
   const canStorno = stornoEligibility.allowed;
 
   return (
@@ -228,6 +230,12 @@ export function ThermalReceiptView({
               <h2 className="font-display text-base font-bold text-slate-900 truncate">
                 Doklad {receipt.receiptNumber}
               </h2>
+              {receipt.isOfflinePending && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                  <Clock className="h-3 w-3" />
+                  Offline · čeká na přenos
+                </span>
+              )}
               {receipt.printedAt && (
                 <span className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
                   <Printer className="h-3 w-3" />
@@ -260,6 +268,16 @@ export function ThermalReceiptView({
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+          {receipt.isOfflinePending && (
+            <div className="mx-auto mb-4 max-w-[380px] rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+              <div className="font-semibold">Uloženo lokálně v offline režimu</div>
+              <p className="mt-0.5 text-[11px] text-amber-900">
+                Účtenka je bezpečně uložena v zařízení. Jakmile se obnoví internet, automaticky se
+                přenese na server{receipt.eet.requested ? ' a zaeviduje do EET' : ''}.
+              </p>
+            </div>
+          )}
+
           {/* PAYMENT QR CODE DISPLAYED FIRST — ONLY for QR payments (hidden for cash) */}
           {showPaymentQr && receipt.spaydPayload && (
             <div className="mx-auto mb-4 max-w-[380px] rounded-2xl border border-teal-200 bg-white p-4 text-center shadow-xs">
@@ -1078,7 +1096,7 @@ export function ThermalReceiptView({
 
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-3">
-              {receipt.eet.status === 'pending_offline' && (
+              {receipt.eet.status === 'pending_offline' && !receipt.isOfflinePending && (
                 <button
                   type="button"
                   disabled={resending}
@@ -1088,6 +1106,12 @@ export function ThermalReceiptView({
                   <RefreshCw className={`h-3.5 w-3.5 ${resending ? 'animate-spin' : ''}`} />
                   <span>{resending ? 'Odesílám…' : 'Doposlat EET'}</span>
                 </button>
+              )}
+              {receipt.isOfflinePending && (
+                <span className="inline-flex items-center gap-1 font-medium text-amber-800">
+                  <Clock className="h-3.5 w-3.5" />
+                  Čeká na přenos na server
+                </span>
               )}
               {(receipt.eet.status === 'sent_immediate' ||
                 receipt.eet.status === 'sent_delayed') && (

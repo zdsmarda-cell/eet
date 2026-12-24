@@ -1017,6 +1017,17 @@ class ServerRepository {
     return detail;
   }
 
+  findReceiptByClientOfflineId(
+    customerId: string,
+    clientOfflineId: string
+  ): ReceiptDetail | null {
+    const found = this.state.receipts.find(
+      (r) => r.customerId === customerId && r.clientOfflineId === clientOfflineId
+    );
+    if (!found) return null;
+    return this.getReceiptDetail(customerId, found.id);
+  }
+
   listAvailableMonths(customerId: string): string[] {
     const set = new Set<string>();
     set.add(toMonthStr(new Date().toISOString()));

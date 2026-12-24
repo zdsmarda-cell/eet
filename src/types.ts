@@ -208,6 +208,8 @@ export interface ReceiptListItem {
   itemsCount: number;
   itemsPreview: string;
   printedAt?: string;
+  clientOfflineId?: string;
+  isOfflinePending?: boolean;
 }
 
 /** Paired storno EET record attached to an original receipt that was stornoed (2nd EET record) */
@@ -226,6 +228,8 @@ export interface ReceiptDetail {
   id: string;
   receiptNumber: string;
   variableSymbol?: string;
+  clientOfflineId?: string;
+  isOfflinePending?: boolean;
   createdAt: string;
   saleDate: string;
   saleMonth: string;
@@ -249,6 +253,14 @@ export interface ReceiptDetail {
   qrPayload: string;
   spaydPayload?: string;
   printedAt?: string;
+}
+
+export interface OfflineCatalogSnapshot {
+  customerId: string;
+  cachedAt: string;
+  categories: CategorySummary[];
+  productsByCategory: Record<string, ProductItem[]>;
+  registers: RegisterItem[];
 }
 
 export interface DaySummary {

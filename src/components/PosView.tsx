@@ -35,7 +35,13 @@ import type {
   ReceiptListItem,
   RegisterItem,
 } from '../types';
-import { apiClient } from '../lib/apiClient';
+import { apiClient, isNetworkError } from '../lib/apiClient';
+import {
+  generateLocalVariableSymbol,
+  loadOfflineCatalog,
+  offlineReceiptToListItem,
+  type OfflineQueuedReceipt,
+} from '../lib/offlineStore';
 import {
   eetDeliveryStatusLabel,
   formatCzk,
@@ -64,6 +70,9 @@ interface PosViewProps {
   dataRevision: number;
   receiptFilters: ReceiptFilters;
   requestedSubTab?: { tab: 'sale' | 'receipts'; nonce: number } | null;
+  isOffline: boolean;
+  offlineReceipts: OfflineQueuedReceipt[];
+  offlineCatalogCachedAt: string | null;
   onReceiptFiltersChange: (next: ReceiptFilters) => void;
   onSelectRegister: (registerId: string) => Promise<void>;
   onSaleCompleted: (params: {
@@ -107,6 +116,9 @@ export function PosView({
   dataRevision,
   receiptFilters,
   requestedSubTab,
+  isOffline,
+  offlineReceipts,
+  offlineCatalogCachedAt,
   onReceiptFiltersChange,
   onSelectRegister,
   onSaleCompleted,
@@ -179,20 +191,29 @@ export function PosView({
   const effectiveIban = useMemo(() => toCzechIban(effectiveBankAccount), [effectiveBankAccount]);
 
   // Unique 10-digit random Variable Symbol (YYMMDD + 4 random digits) pre-fetched from server
-  // so QR scanned by customer before saving matches the saved receipt's VS.
+  // (or generated locally in offline mode) so QR scanned by customer matches the saved receipt's VS.
   const [draftVs, setDraftVs] = useState<string | null>(null);
   const refreshDraftVs = useCallback(async () => {
+    if (isOffline) {
+      const used = new Set(
+        offlineReceipts
+          .map((r) => r.receipt.variableSymbol)
+          .filter((v): v is string => Boolean(v))
+      );
+      setDraftVs(generateLocalVariableSymbol(undefined, used));
+      return;
+    }
     try {
       const vs = await apiClient.generateVariableSymbol();
       setDraftVs(vs);
     } catch {
-      // non-fatal: server will still assign a unique VS on save
+      setDraftVs(generateLocalVariableSymbol());
     }
-  }, []);
+  }, [isOffline, offlineReceipts]);
 
   useEffect(() => {
     void refreshDraftVs();
-  }, [customer.id, refreshDraftVs]);
+  }, [customer.id, isOffline, refreshDraftVs]);
 
   // Cart & checkout state (QR first, Cash second — NO card payment)
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -229,41 +250,76 @@ export function PosView({
     setEntryPrintReceipt(customer.autoPrintOnSale);
   }, [customer.autoPrintOnSale]);
 
-  // Step 1: Load ONLY lightweight category headers
+  // Step 1: Load lightweight category headers (falls back seamlessly to cached offline catalog)
   useEffect(() => {
     let cancelled = false;
     setLoadingCategories(true);
-    apiClient
-      .getCategories(false)
-      .then((list) => {
-        if (cancelled) return;
-        setCategories(list);
-        if (list.length > 0) {
-          setSelectedCategoryId((prev) =>
-            prev && list.some((c) => c.id === prev) ? prev : list[0].id
-          );
-        } else {
-          setSelectedCategoryId(null);
-          setProducts([]);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) onToast(err instanceof Error ? err.message : 'Chyba načítání kategorií.');
-      })
-      .finally(() => {
+
+    const applyCategories = (list: CategorySummary[]) => {
+      if (cancelled) return;
+      setCategories(list);
+      if (list.length > 0) {
+        setSelectedCategoryId((prev) =>
+          prev && list.some((c) => c.id === prev) ? prev : list[0].id
+        );
+      } else {
+        setSelectedCategoryId(null);
+        setProducts([]);
+      }
+    };
+
+    const loadFromOfflineCache = async (): Promise<boolean> => {
+      const cached = await loadOfflineCatalog(customer.id);
+      if (!cached || cancelled) return false;
+      applyCategories(cached.categories);
+      return true;
+    };
+
+    if (isOffline) {
+      void loadFromOfflineCache().finally(() => {
         if (!cancelled) setLoadingCategories(false);
       });
+    } else {
+      apiClient
+        .getCategories(false)
+        .then((list) => applyCategories(list))
+        .catch(async (err) => {
+          if (isNetworkError(err)) {
+            const loaded = await loadFromOfflineCache();
+            if (loaded) return;
+          }
+          if (!cancelled) onToast(err instanceof Error ? err.message : 'Chyba načítání kategorií.');
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingCategories(false);
+        });
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [customer.id, catalogRevision, onToast]);
+  }, [customer.id, catalogRevision, isOffline, onToast]);
 
-  // Step 2: Lazy-load paginated products ONLY for the active category
+  // Step 2: Lazy-load paginated products ONLY for the active category (with offline cache fallback)
   const loadCategoryProducts = useCallback(
     async (categoryId: string, offset: number, append: boolean) => {
       setLoadingProducts(true);
+      const loadFromCache = async (): Promise<boolean> => {
+        const cached = await loadOfflineCatalog(customer.id);
+        if (!cached) return false;
+        const all = cached.productsByCategory[categoryId] ?? [];
+        const slice = all.slice(offset, offset + PAGE_SIZE);
+        setProducts((prev) => (append ? [...prev, ...slice] : slice));
+        setProductsTotal(all.length);
+        setHasMoreProducts(offset + slice.length < all.length);
+        return true;
+      };
+
       try {
+        if (isOffline) {
+          await loadFromCache();
+          return;
+        }
         const page = await apiClient.getProductsPage({
           categoryId,
           limit: PAGE_SIZE,
@@ -274,12 +330,16 @@ export function PosView({
         setProductsTotal(page.total);
         setHasMoreProducts(page.hasMore);
       } catch (err) {
+        if (isNetworkError(err)) {
+          const loaded = await loadFromCache();
+          if (loaded) return;
+        }
         onToast(err instanceof Error ? err.message : 'Chyba načítání položek.');
       } finally {
         setLoadingProducts(false);
       }
     },
-    [onToast]
+    [customer.id, isOffline, onToast]
   );
 
   useEffect(() => {
@@ -291,6 +351,12 @@ export function PosView({
   const loadRecentReceipts = useCallback(
     async (pageNumber: number, q: string, filters: ReceiptFilters) => {
       const reqId = ++receiptsReqIdRef.current;
+      if (isOffline) {
+        setRecentReceipts([]);
+        setRecentTotal(0);
+        setLoadingReceipts(false);
+        return;
+      }
       const safePage = Math.max(1, pageNumber);
       const offset = (safePage - 1) * RECEIPTS_PAGE_SIZE;
       setLoadingReceipts(true);
@@ -310,14 +376,16 @@ export function PosView({
         }
       } catch (err) {
         if (reqId !== receiptsReqIdRef.current) return;
-        onToast(err instanceof Error ? err.message : 'Chyba načítání seznamu účtenek.');
+        if (!isNetworkError(err)) {
+          onToast(err instanceof Error ? err.message : 'Chyba načítání seznamu účtenek.');
+        }
       } finally {
         if (reqId === receiptsReqIdRef.current) {
           setLoadingReceipts(false);
         }
       }
     },
-    [onToast]
+    [isOffline, onToast]
   );
 
   const {
@@ -378,14 +446,44 @@ export function PosView({
     loadRecentReceipts,
   ]);
 
-  const visibleReceipts = useMemo(
-    () => recentReceipts.filter((r) => matchesReceiptListItem(r, receiptFilters)),
-    [recentReceipts, receiptFilters]
-  );
+  const offlineReceiptItems = useMemo<ReceiptListItem[]>(() => {
+    const q = receiptSearch.trim().toLowerCase();
+    return [...offlineReceipts]
+      .reverse()
+      .map(offlineReceiptToListItem)
+      .filter((r) => {
+        if (!matchesReceiptListItem(r, receiptFilters)) return false;
+        if (!q) return true;
+        return (
+          r.receiptNumber.toLowerCase().includes(q) ||
+          (r.variableSymbol ?? '').toLowerCase().includes(q) ||
+          r.itemsPreview.toLowerCase().includes(q)
+        );
+      });
+  }, [offlineReceipts, receiptFilters, receiptSearch]);
 
-  const totalReceiptPages = Math.max(1, Math.ceil(recentTotal / RECEIPTS_PAGE_SIZE));
-  const receiptRangeStart = recentTotal === 0 ? 0 : (receiptsPage - 1) * RECEIPTS_PAGE_SIZE + 1;
-  const receiptRangeEnd = Math.min(recentTotal, (receiptsPage - 1) * RECEIPTS_PAGE_SIZE + visibleReceipts.length);
+  const visibleReceipts = useMemo(() => {
+    if (isOffline) return offlineReceiptItems;
+    const serverFiltered = recentReceipts.filter((r) => matchesReceiptListItem(r, receiptFilters));
+    if (receiptsPage === 1 && offlineReceiptItems.length > 0) {
+      return [...offlineReceiptItems, ...serverFiltered];
+    }
+    return serverFiltered;
+  }, [isOffline, offlineReceiptItems, recentReceipts, receiptFilters, receiptsPage]);
+
+  const displayedTotalReceipts = isOffline
+    ? offlineReceiptItems.length
+    : recentTotal + offlineReceiptItems.length;
+  const totalReceiptPages = isOffline ? 1 : Math.max(1, Math.ceil(recentTotal / RECEIPTS_PAGE_SIZE));
+  const receiptRangeStart =
+    displayedTotalReceipts === 0
+      ? 0
+      : isOffline
+        ? 1
+        : (receiptsPage - 1) * RECEIPTS_PAGE_SIZE + 1;
+  const receiptRangeEnd = isOffline
+    ? visibleReceipts.length
+    : Math.min(displayedTotalReceipts, (receiptsPage - 1) * RECEIPTS_PAGE_SIZE + visibleReceipts.length);
 
   const handleQuickExportExcel = async () => {
     if (exportingExcel) return;
@@ -970,7 +1068,9 @@ export function PosView({
           >
             <ReceiptText className="h-4 w-4 shrink-0" />
             <span>
-              Seznam účtenek{recentTotal > 0 ? ` (${recentTotal})` : ''}
+              {isOffline
+                ? `Offline účtenky${offlineReceipts.length > 0 ? ` (${offlineReceipts.length})` : ''}`
+                : `Seznam účtenek${displayedTotalReceipts > 0 ? ` (${displayedTotalReceipts})` : ''}`}
             </span>
           </button>
         </div>
@@ -981,18 +1081,30 @@ export function PosView({
           <span aria-hidden="true">·</span>
           <span
             className={
-              customer.eetEnvironment === 'production'
-                ? 'font-semibold text-teal-800'
-                : 'font-semibold text-amber-800'
+              isOffline
+                ? 'font-semibold text-amber-800'
+                : customer.eetEnvironment === 'production'
+                  ? 'font-semibold text-teal-800'
+                  : 'font-semibold text-amber-800'
             }
           >
             EET {customer.eetEnvironment === 'production' ? 'Ostré' : 'Playground'}
             {!customer.eetEnabled
               ? ' (vypnuto)'
-              : customer.simulateOffline
-                ? ' (offline test)'
-                : ''}
+              : isOffline
+                ? ' (offline režim)'
+                : customer.simulateOffline
+                  ? ' (offline test)'
+                  : ''}
           </span>
+          {isOffline && offlineCatalogCachedAt && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-[11px] text-slate-500 tabular-nums">
+                Sortiment z {formatDateTimeCs(offlineCatalogCachedAt)}
+              </span>
+            </>
+          )}
           {registers.length > 0 && (
             <>
               <span aria-hidden="true">·</span>
@@ -1019,11 +1131,12 @@ export function PosView({
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
             <div>
               <h1 className="font-display text-base font-bold text-slate-900">
-                Všechny vystavené účtenky
+                {isOffline ? 'Lokálně uložené offline účtenky' : 'Všechny vystavené účtenky'}
               </h1>
               <p className="text-xs text-slate-500">
-                Kliknutím na doklad zobrazíte QR kód a detail, nebo jej ihned znovu vytiskněte na
-                WiFi tiskárně.
+                {isOffline
+                  ? 'Zobrazeny jsou účtenky vystavené bez internetu na tomto zařízení. Jakmile se připojení obnoví, automaticky se přenesou na server.'
+                  : 'Kliknutím na doklad zobrazíte QR kód a detail, nebo jej ihned znovu vytiskněte na WiFi tiskárně.'}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1037,27 +1150,31 @@ export function PosView({
                   className="min-h-[40px] w-56 rounded-xl border border-slate-200 bg-[#f4f5f7] py-1.5 pr-3 pl-9 text-xs text-slate-900 focus:border-teal-700 focus:bg-white focus:outline-none sm:w-64"
                 />
               </div>
-              <button
-                type="button"
-                onClick={() => void loadRecentReceipts(receiptsPage, receiptSearch, receiptFilters)}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${loadingReceipts ? 'animate-spin' : ''}`} />
-                <span>Obnovit</span>
-              </button>
-              <button
-                type="button"
-                disabled={exportingExcel}
-                onClick={() => void handleQuickExportExcel()}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
-              >
-                {exportingExcel ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <FileSpreadsheet className="h-3.5 w-3.5" />
-                )}
-                <span>{exportingExcel ? 'Generuji…' : 'Export Excel'}</span>
-              </button>
+              {!isOffline && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void loadRecentReceipts(receiptsPage, receiptSearch, receiptFilters)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${loadingReceipts ? 'animate-spin' : ''}`} />
+                    <span>Obnovit</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingExcel}
+                    onClick={() => void handleQuickExportExcel()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                  >
+                    {exportingExcel ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                    )}
+                    <span>{exportingExcel ? 'Generuji…' : 'Export Excel'}</span>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={onOpenPrinterModal}
@@ -1096,10 +1213,13 @@ export function PosView({
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/50 px-5 py-2 text-[11px] text-slate-600 tabular-nums">
                 <span>
                   Zobrazeno <strong>{receiptRangeStart}–{receiptRangeEnd}</strong> z{' '}
-                  <strong>{recentTotal}</strong> účtenek (stránkování po {RECEIPTS_PAGE_SIZE})
+                  <strong>{displayedTotalReceipts}</strong> účtenek
+                  {!isOffline ? ` (stránkování po ${RECEIPTS_PAGE_SIZE})` : ' (uloženo lokálně)'}
                 </span>
                 <span className="text-slate-500">
-                  Export do Excelu obsahuje vždy všechny vyfiltrované účtenky bez omezení stránky.
+                  {isOffline
+                    ? 'Po obnovení internetu se účtenky automaticky přenesou na server.'
+                    : 'Export do Excelu obsahuje vždy všechny vyfiltrované účtenky bez omezení stránky.'}
                 </span>
               </div>
 
@@ -1123,12 +1243,18 @@ export function PosView({
                   <tbody className="divide-y divide-slate-100">
                     {visibleReceipts.map((r) => {
                       const isReprinting = printingReceiptId === r.id;
-                      const stornoCheck = getReceiptStornoEligibility(r);
+                      const stornoCheck = r.isOfflinePending || isOffline
+                        ? { allowed: false, reason: 'Offline' }
+                        : getReceiptStornoEligibility(r);
                       return (
                         <tr
                           key={r.id}
                           className={`hover:bg-slate-50/80 ${
-                            r.stornoedByReceiptNumber ? 'bg-rose-50/30' : ''
+                            r.isOfflinePending
+                              ? 'bg-amber-50/40'
+                              : r.stornoedByReceiptNumber
+                                ? 'bg-rose-50/30'
+                                : ''
                           }`}
                         >
                           <td className="py-3 pr-3 pl-5 align-top">
@@ -1137,10 +1263,15 @@ export function PosView({
                               onClick={() => void onOpenReceipt(r.id)}
                               className="block max-w-xs text-left"
                             >
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-mono text-sm font-bold text-slate-950 tabular-nums">
                                   {r.receiptNumber}
                                 </span>
+                                {r.isOfflinePending && (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                    Čeká na přenos
+                                  </span>
+                                )}
                                 <span className="text-xs text-slate-500 tabular-nums">
                                   {formatDateTimeCs(r.createdAt)}
                                 </span>
@@ -1316,12 +1447,19 @@ export function PosView({
               >
                 {visibleReceipts.map((r) => {
                   const isReprinting = printingReceiptId === r.id;
-                  const stornoCheck = getReceiptStornoEligibility(r);
+                  const stornoCheck =
+                    r.isOfflinePending || isOffline
+                      ? { allowed: false, reason: 'Offline' }
+                      : getReceiptStornoEligibility(r);
                   return (
                     <li
                       key={r.id}
                       className={`flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 hover:bg-slate-50/80 ${
-                        r.stornoedByReceiptNumber ? 'bg-rose-50/30' : ''
+                        r.isOfflinePending
+                          ? 'bg-amber-50/40'
+                          : r.stornoedByReceiptNumber
+                            ? 'bg-rose-50/30'
+                            : ''
                       }`}
                     >
                       <button
@@ -1333,6 +1471,11 @@ export function PosView({
                           <span className="font-mono text-sm font-bold text-slate-950 tabular-nums">
                             {r.receiptNumber}
                           </span>
+                          {r.isOfflinePending && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                              ČEKÁ NA PŘENOS
+                            </span>
+                          )}
                           {r.stornoedByReceiptNumber && (
                             <span className="inline-flex items-center gap-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
                               <Ban className="h-2.5 w-2.5" />

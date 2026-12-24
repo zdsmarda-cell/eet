@@ -10,6 +10,7 @@ import type {
   EetConnectionTestResult,
   EetEnvironment,
   EetEnvironmentFilter,
+  OfflineCatalogSnapshot,
   PaymentMethod,
   ProductItem,
   ReceiptDetail,
@@ -60,14 +61,48 @@ function apiUrl(path: string): string {
   return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
 }
 
+export class NetworkUnavailableError extends Error {
+  readonly isNetworkError = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'NetworkUnavailableError';
+  }
+}
+
+export function isNetworkError(err: unknown): boolean {
+  if (err instanceof NetworkUnavailableError) return true;
+  if (typeof err === 'object' && err !== null && 'isNetworkError' in err) {
+    return Boolean((err as { isNetworkError?: unknown }).isNetworkError);
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    /Failed to fetch|NetworkError|Load failed|ERR_INTERNET_DISCONNECTED|ERR_NETWORK|Nepodařilo se spojit se serverem|spojení se serverem/i.test(
+      msg
+    ) || (typeof navigator !== 'undefined' && navigator.onLine === false)
+  );
+}
+
+let networkStatusListener: ((reachable: boolean) => void) | null = null;
+
+export function setApiNetworkStatusListener(listener: ((reachable: boolean) => void) | null): void {
+  networkStatusListener = listener;
+}
+
 async function safeFetch(input: string, init?: RequestInit): Promise<Response> {
   try {
-    return await fetch(input, { cache: 'no-store', ...init });
+    const response = await fetch(input, { cache: 'no-store', ...init });
+    if (response.status >= 502 && response.status <= 504) {
+      networkStatusListener?.(false);
+    } else {
+      networkStatusListener?.(true);
+    }
+    return response;
   } catch (err) {
-    throw new Error(
+    networkStatusListener?.(false);
+    throw new NetworkUnavailableError(
       localizeErrorMessage(
         err,
-        'Nepodařilo se spojit se serverem. Zkontrolujte připojení a zda běží backend.'
+        'Nepodařilo se spojit se serverem. Zkontrolujte připojení k internetu.'
       )
     );
   }
@@ -705,6 +740,34 @@ class ApiClient {
     });
   }
 
+  async checkServerHealth(timeoutMs = 4000): Promise<boolean> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      networkStatusListener?.(false);
+      return false;
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(apiUrl('/api/health'), {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller?.signal,
+      });
+      const reachable = res.ok;
+      networkStatusListener?.(reachable);
+      return reachable;
+    } catch {
+      networkStatusListener?.(false);
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async getOfflineCatalog(): Promise<OfflineCatalogSnapshot> {
+    return this.request<OfflineCatalogSnapshot>('/api/offline/catalog');
+  }
+
   // ---- Lazy-Loaded Categories & Products ----
 
   async getCategories(includeInactive = false): Promise<CategorySummary[]> {
@@ -801,6 +864,9 @@ class ApiClient {
     eetRequested: boolean;
     registerId?: string | null;
     variableSymbol?: string;
+    clientOfflineId?: string;
+    offlineCreatedAt?: string;
+    printedAt?: string;
   }): Promise<ReceiptDetail> {
     const res = await this.request<{ receipt: ReceiptDetail }>('/api/receipts', {
       method: 'POST',

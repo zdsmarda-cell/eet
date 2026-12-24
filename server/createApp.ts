@@ -10,6 +10,7 @@ import type {
   EetEnvironmentFilter,
   EetStatusFilter,
   PaymentMethod,
+  ProductItem,
   ReceiptDetail,
   ReceiptFilters,
   VatRate,
@@ -1241,6 +1242,46 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
     })
   );
 
+  app.get(
+    '/api/offline/catalog',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const customerId = req.customerId!;
+      const [categories, registers] = await Promise.all([
+        store.listCategories(customerId, false),
+        store.listRegisters(customerId),
+      ]);
+
+      const productsByCategory: Record<string, ProductItem[]> = {};
+      for (const cat of categories) {
+        const allItems: ProductItem[] = [];
+        let offset = 0;
+        const pageSize = 200;
+        while (offset < 2000) {
+          const page = await store.listProductsByCategory({
+            customerId,
+            categoryId: cat.id,
+            limit: pageSize,
+            offset,
+            includeInactive: false,
+          });
+          allItems.push(...page.items);
+          if (!page.hasMore || page.items.length === 0) break;
+          offset += page.items.length;
+        }
+        productsByCategory[cat.id] = allItems;
+      }
+
+      res.json({
+        customerId,
+        cachedAt: new Date().toISOString(),
+        categories,
+        productsByCategory,
+        registers,
+      });
+    })
+  );
+
   app.post(
     '/api/receipts',
     requireAuth,
@@ -1249,6 +1290,22 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
       if (!customer) {
         res.status(404).json({ error: 'Zákazník nenalezen.' });
         return;
+      }
+
+      const rawOfflineId =
+        typeof req.body?.clientOfflineId === 'string' ? req.body.clientOfflineId.trim() : '';
+      const clientOfflineId =
+        rawOfflineId && /^[A-Za-z0-9_-]{4,64}$/.test(rawOfflineId) ? rawOfflineId : undefined;
+
+      if (clientOfflineId) {
+        const existingByOfflineId = await store.findReceiptByClientOfflineId(
+          customer.id,
+          clientOfflineId
+        );
+        if (existingByOfflineId) {
+          res.status(200).json({ receipt: existingByOfflineId, deduplicated: true });
+          return;
+        }
       }
 
       const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
@@ -1321,8 +1378,31 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
           ? req.body.cashReceived
           : undefined;
 
+      const nowMs = Date.now();
+      let offlineCreatedAt: string | undefined;
+      if (typeof req.body?.offlineCreatedAt === 'string' && req.body.offlineCreatedAt.trim()) {
+        const parsedMs = Date.parse(req.body.offlineCreatedAt.trim());
+        const maxPastMs = 90 * 24 * 60 * 60 * 1000;
+        const maxFutureMs = 5 * 60 * 1000;
+        if (
+          Number.isFinite(parsedMs) &&
+          parsedMs <= nowMs + maxFutureMs &&
+          parsedMs >= nowMs - maxPastMs
+        ) {
+          offlineCreatedAt = new Date(parsedMs).toISOString();
+        }
+      }
+
+      let printedAt: string | undefined;
+      if (typeof req.body?.printedAt === 'string' && req.body.printedAt.trim()) {
+        const parsedPrintMs = Date.parse(req.body.printedAt.trim());
+        if (Number.isFinite(parsedPrintMs) && parsedPrintMs <= nowMs + 5 * 60 * 1000) {
+          printedAt = new Date(parsedPrintMs).toISOString();
+        }
+      }
+
       const receiptNumber = await store.nextReceiptNumber(customer.id);
-      const createdAt = new Date().toISOString();
+      const createdAt = offlineCreatedAt ?? new Date().toISOString();
       const vatBreakdown = calculateVatBreakdownServer(items, customer.isVatPayer);
 
       const requestedVs =
@@ -1364,6 +1444,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
         vatBreakdown,
         eetRequested,
         firstSubmission: true,
+        offlineCreatedAt,
       });
 
       let savedReceipt: ReceiptDetail | null = null;
@@ -1386,6 +1467,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
           id: `rcp-${crypto.randomUUID().slice(0, 10)}`,
           receiptNumber,
           variableSymbol,
+          ...(clientOfflineId ? { clientOfflineId } : {}),
           createdAt,
           saleDate: createdAt.slice(0, 10),
           saleMonth: createdAt.slice(0, 7),
@@ -1408,6 +1490,7 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
           isStorno: false,
           qrPayload,
           spaydPayload,
+          ...(printedAt ? { printedAt } : {}),
         };
 
         try {
@@ -1415,9 +1498,18 @@ export function createApiApp(store: DataStore, config: RuntimeConfig): Express {
           savedReceipt = receipt;
           break;
         } catch (err) {
-          if (isDuplicateKeyError(err) && attempt < 4) {
-            variableSymbol = await store.generateUniqueVariableSymbol(customer.id, createdAt);
-            continue;
+          if (isDuplicateKeyError(err)) {
+            if (clientOfflineId) {
+              const dup = await store.findReceiptByClientOfflineId(customer.id, clientOfflineId);
+              if (dup) {
+                res.status(200).json({ receipt: dup, deduplicated: true });
+                return;
+              }
+            }
+            if (attempt < 4) {
+              variableSymbol = await store.generateUniqueVariableSymbol(customer.id, createdAt);
+              continue;
+            }
           }
           throw err;
         }
